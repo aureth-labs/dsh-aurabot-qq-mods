@@ -273,7 +273,7 @@ export class WorldLink {
     for (const [id, aliases] of Object.entries(PLACE_ALIASES)) {
       if (aliases.includes(t) || aliases.some((a) => t && t.includes(a))) {
         const fixed = id === 'lake'
-          ? { id, name: '湖边', x: 64, z: -30, anchor: { x: 64, z: -30 } }
+          ? { id, name: '湖边', x: 10, z: -6, anchor: { x: 10, z: -6 } }
           : { id, name: '台地', x: -18, z: 18 };
         return places.find((q) => q.id === id) || fixed;
       }
