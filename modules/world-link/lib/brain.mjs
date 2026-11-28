@@ -19,11 +19,11 @@ export const ACTION_HELP = `可选动作（只能从这里选，action 字段写
 - place 摆放东西，params:{item:"wood",x,z}（背包里要有这个物品，只能放在身边 5m 内）
 - build 按配方盖建筑，params:{recipe:"house|house2|house3|campfire|basket|fence",x,z}（house 小木屋 wood×10；house2 中木屋 wood×20+stone×5；house3 大木屋 wood×42+stone×15；campfire 篝火 stone×5；basket 花篮 fiber×3+flower×2；fence 栅栏 wood×2；只能在身边 5m 内）
 - give 把背包里 1 件东西递给附近的鱼，params:{target_entity:"对方名字或档案 id", item:"wood|stone|fiber|flower|fish|cooked"}（必须 3m 内，先 move_to 靠近；不传 count 默认给 1 个）
-- fish 在湖边钓鱼，无参数（有几秒冷却；可能空竿，也可能钓到鲜鱼或其他物资）
+- fish 在岸边钓鱼，无参数（先 move_to 到"湖边"锚点站在岸上近水线，别走进水里；有几秒冷却；可能空竿，也可能钓到鲜鱼或其他物资）
 - cook 站在篝火旁把鲜鱼烤成烤鱼，无参数（背包要有 fish，身边 3m 内要有篝火）`;
 
 /** 静态地图常识：每轮都给她，不然她不知道世界长什么样、往哪走合理 */
-export const MAP_INFO = `世界是一片草地，边界约 ±90；两个地标：湖在 (34,-30) 半径 26，出生台地在 (-18,18) 半径 15。`;
+export const MAP_INFO = `世界是一片草地，边界约 ±90；两个地标：湖在 (34,-30) 半径 26，钓鱼要站在湖岸近水线（锚点约 (64,-30) 一带），不要走到湖心；出生台地在 (-18,18) 半径 15。`;
 
 /**
  * 自主游玩的提示词。summary 来自 link.summarize()。

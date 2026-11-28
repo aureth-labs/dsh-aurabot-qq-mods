@@ -263,11 +263,17 @@ export class WorldLink {
     const t = String(target).trim().toLowerCase();
     const places = (this.perception && this.perception.places) || [];
     const hit = places.find((q) => q.id === t || q.name === String(target).trim());
-    if (hit) return hit;
+    if (hit) {
+      // 湖边：优先走服务端给的岸钓锚点（岸上近水线），不要走到湖心下水
+      if (hit.anchor && Number.isFinite(Number(hit.anchor.x)) && Number.isFinite(Number(hit.anchor.z))) {
+        return { ...hit, x: Number(hit.anchor.x), z: Number(hit.anchor.z) };
+      }
+      return hit;
+    }
     for (const [id, aliases] of Object.entries(PLACE_ALIASES)) {
       if (aliases.includes(t) || aliases.some((a) => t && t.includes(a))) {
         const fixed = id === 'lake'
-          ? { id, name: '湖边', x: 34, z: -30 }
+          ? { id, name: '湖边', x: 64, z: -30, anchor: { x: 64, z: -30 } }
           : { id, name: '台地', x: -18, z: 18 };
         return places.find((q) => q.id === id) || fixed;
       }
