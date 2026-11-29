@@ -113,6 +113,18 @@ test('未连接时 act 与 sendDiary 都回 NOT_CONNECTED，不发消息', async
   assert.equal(r2.code, 'NOT_CONNECTED')
 })
 
+test('已连接但动作不在清单里回 UNKNOWN_ACTION，不发消息', async () => {
+  const link = makeLink()
+  link.status = 'connected'
+  link.ws = { readyState: 1, send() {} }
+  const r = await link.act('fly', {})
+  assert.equal(r.accepted, false)
+  assert.equal(r.code, 'UNKNOWN_ACTION')
+})
+
+// 注：回执超时走 UNCONFIRMED（confirmed=false）路径需等 INTENT_TIMEOUT，
+// 不纳入离线快测；其语义为「已提交、未确认」，由 index 端按 confirmed 区分记忆写入。
+
 test('ACTION_LIST 覆盖移动、社交、采集、建造、钓鱼、烹饪、递物', () => {
   for (const a of ['move_to', 'say', 'request_handhold', 'request_dance', 'accept_social', 'mine', 'pickup', 'place', 'build', 'give', 'fish', 'cook']) {
     assert.ok(ACTION_LIST.includes(a), `动作 ${a} 应在清单里`)

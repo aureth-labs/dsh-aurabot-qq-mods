@@ -6,7 +6,8 @@
 
 const RECONNECT_MIN = 3000;
 const RECONNECT_MAX = 30000;
-const INTENT_TIMEOUT = 5000;
+// 免费 frp 隧道会抖，回执常晚 2~4 秒；留足窗口，别把晚到的回执误判成失败
+const INTENT_TIMEOUT = 9000;
 
 export const ACTION_LIST = [
   'move_to', 'idle', 'say',
@@ -239,7 +240,13 @@ export class WorldLink {
     const wait = new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pendingIntents.delete(intent_id);
-        resolve({ accepted: false, code: 'NO_REPLY', message: '服务端 5 秒没有回执' });
+        // 回执丢了/晚了 ≠ 没执行：隧道抖动时服务端多半已把动作做了（鱼会真的动）。
+        // 按「已提交、未确认」返回：不当失败、不中断后续动作，也不重复发同一个；
+        // confirmed=false 供上层把它和已收到明确回执的动作区分开（不写死长期记忆）。
+        resolve({
+          accepted: true, confirmed: false, code: 'UNCONFIRMED',
+          message: '动作已提交，但回执没按时回来（隧道抖动）。按已发生处理，别重复发同一个动作，看下一份感知确认结果。',
+        });
       }, INTENT_TIMEOUT);
       this.pendingIntents.set(intent_id, { resolve, timer });
     });

@@ -254,8 +254,9 @@ export default {
         for (const a of actions) {
           const before = link.perception && link.perception.self;
           const r = await link.act(a.action, a.params, a.say);
-          results.push({ action: a.action, say: a.say || '', ok: !!r.accepted, code: r.code || '', detail: r.detail || null });
-          debugLog('act', { action: a.action, params: a.params, ok: !!r.accepted, code: r.code || '', message: r.message || '', detail: r.detail || null });
+          const confirmed = r.confirmed !== false;   // 服务端回执无此字段视为已确认；超时未确认显式 false
+          results.push({ action: a.action, say: a.say || '', ok: !!r.accepted, confirmed, code: r.code || '', detail: r.detail || null });
+          debugLog('act', { action: a.action, params: a.params, ok: !!r.accepted, confirmed, code: r.code || '', message: r.message || '', detail: r.detail || null });
           if (!r.accepted) {
             api.log.debug(`开放世界：${a.action} 被拒 ${r.code} ${r.message || ''}`);
             // 被拒的动作后面通常跟着依赖它的动作（比如牵手失败），直接停
@@ -266,11 +267,11 @@ export default {
           } else {
             await sleep(900);
           }
-          if (a.action === 'accept_social' && r.accepted) rememberSocial(link, a.params.request_id);
+          if (a.action === 'accept_social' && r.accepted && confirmed) rememberSocial(link, a.params.request_id);
         }
 
         state.lastDecision = results
-          .map((x) => `${x.action}${x.say ? '「' + x.say + '」' : ''}${x.ok ? '' : '×'}`)
+          .map((x) => `${x.action}${x.say ? '「' + x.say + '」' : ''}${x.ok ? (x.confirmed ? '' : '?') : '×'}`)
           .join(' → ');
 
         recordActivity(results);
@@ -380,7 +381,8 @@ export default {
     };
 
     function recordActivity(results) {
-      const done = results.filter((r) => r.ok && VERB[r.action]);
+      // 未确认（回执超时）的动作不写长期记忆：动作可能没真正落地，等下一份感知核实后再记
+      const done = results.filter((r) => r.ok && r.confirmed !== false && VERB[r.action]);
       if (!done.length) return;
 
       const text = '在世界里' + done.map((r) => {
