@@ -120,6 +120,21 @@ export default {
       state.pendingNote = d.pendingNote || null;
     })();
 
+    /* 单独的动作调试日志：记每轮决策的原始输出、被丢弃动作、每个动作的服务端回执。
+       与 activities.jsonl（只记成功做成的事）分开，便于排查“动作没生效/被拒”。 */
+    const DEBUG_LOG_FILE = 'debug.log';
+    const DEBUG_LOG_MAX = 512 * 1024;
+    function debugLog(event, extra) {
+      try {
+        const f = api.dataDir(DEBUG_LOG_FILE);
+        if (fs.existsSync(f) && fs.statSync(f).size > DEBUG_LOG_MAX) {
+          const kept = fs.readFileSync(f, 'utf8').split('\n').slice(-500).join('\n');
+          fs.writeFileSync(f, kept, 'utf8');
+        }
+        fs.appendFileSync(f, JSON.stringify(Object.assign({ t: Date.now(), event }, extra || {})) + '\n', 'utf8');
+      } catch (e) { api.log.debug('写 debug 日志失败：' + e.message); }
+    }
+
     /* ------------------------------------------------------------ 建连接 */
 
     function ensure() {
@@ -162,6 +177,7 @@ export default {
         },
         onStatus: (st, err) => {
           if (st === 'error') state.lastError = err;
+          debugLog('status', { status: st, err: err || '' });
           if (st === 'connected') { state.lastThinkAt = 0; void flushPendingDiary(); }         // 进场后马上想一次；补发断连时存下的日记
         },
       });
@@ -192,11 +208,11 @@ export default {
 
     async function runThink(kind, extra) {
       const link = ensure();
-      if (!link || !link.connected) return;
-      if (!link.perceptionFresh) return;
+      if (!link || !link.connected) { debugLog('skip', { kind, reason: 'not_connected' }); return; }
+      if (!link.perceptionFresh) { debugLog('skip', { kind, reason: 'stale_perception' }); return; }
       const s = api.settings();
-      if (kind === 'auto' && (!s.autoPlay || !awakeNow())) return;
-      if (state.thinking) return;
+      if (kind === 'auto' && (!s.autoPlay || !awakeNow())) { debugLog('skip', { kind, reason: 'auto_play_off_or_asleep' }); return; }
+      if (state.thinking) { debugLog('skip', { kind, reason: 'thinking_lock' }); return; }
 
       state.thinking = true;
       state.lastThinkAt = Date.now();
@@ -226,6 +242,8 @@ export default {
         const { actions, dropped } = normalizeActions(extractJson(raw), link);
         if (kind === 'auto' || kind === 'suggestion') link.socialPending.length = 0;
 
+        debugLog('decide', { kind, dropped, actionCount: actions.length, raw: String(raw || '').slice(0, 200) });
+
         if (!actions.length) {
           state.lastDecision = '这次没想出能做的动作' + (dropped.length ? '（' + dropped[0] + '）' : '');
           api.log.debug('开放世界：模型没给有效动作 > ' + String(raw || '').slice(0, 120));
@@ -237,6 +255,7 @@ export default {
           const before = link.perception && link.perception.self;
           const r = await link.act(a.action, a.params, a.say);
           results.push({ action: a.action, say: a.say || '', ok: !!r.accepted, code: r.code || '', detail: r.detail || null });
+          debugLog('act', { action: a.action, params: a.params, ok: !!r.accepted, code: r.code || '', message: r.message || '', detail: r.detail || null });
           if (!r.accepted) {
             api.log.debug(`开放世界：${a.action} 被拒 ${r.code} ${r.message || ''}`);
             // 被拒的动作后面通常跟着依赖它的动作（比如牵手失败），直接停
