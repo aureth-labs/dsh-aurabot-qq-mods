@@ -34,7 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)))
 export default {
   id: 'world-link',
   name: '开放世界',
-  version: '0.1.3',
+  version: '0.1.4',
   api: 1,
   description: '让大肥鱼以本人身份进入 3D 开放世界，自主观察、走动、说话、牵手；主人只能旁观和发建议。',
   navGroup: 'market',
@@ -77,6 +77,8 @@ export default {
       lastSocialAt: 0,
       lastSuggestAt: 0,
       profile: { profileId: '', token: '' },
+      lastDiaryDate: '',
+      pendingNote: null,
     };
 
     /* 档案凭证（profileId + token）持久化在模块数据文件里，不写进面板配置 */
@@ -93,6 +95,30 @@ export default {
         fs.writeFileSync(api.dataDir('profile.json'), JSON.stringify(state.profile, null, 1), 'utf8');
       } catch (e) { api.log.debug('写档案凭证失败：' + e.message); }
     }
+
+    /* 日记进度：lastDate 已写过日记的自然日；pendingNote 断连时待补发的主观日记 */
+    function readDiaryStore() {
+      try {
+        const f = api.dataDir('diary.json');
+        if (fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, 'utf8')) || {};
+      } catch (e) { api.log.debug('读日记存档失败：' + e.message); }
+      return {};
+    }
+    function persistDiary() {
+      try {
+        fs.writeFileSync(api.dataDir('diary.json'), JSON.stringify(
+          { lastDate: state.lastDiaryDate, pendingNote: state.pendingNote }, null, 1), 'utf8');
+      } catch (e) { api.log.debug('写日记存档失败：' + e.message); }
+    }
+    function todayKey() {
+      const d = new Date();
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    (function initDiary() {
+      const d = readDiaryStore();
+      state.lastDiaryDate = d.lastDate || '';
+      state.pendingNote = d.pendingNote || null;
+    })();
 
     /* ------------------------------------------------------------ 建连接 */
 
@@ -136,7 +162,7 @@ export default {
         },
         onStatus: (st, err) => {
           if (st === 'error') state.lastError = err;
-          if (st === 'connected') state.lastThinkAt = 0;         // 进场后马上想一次
+          if (st === 'connected') { state.lastThinkAt = 0; void flushPendingDiary(); }         // 进场后马上想一次；补发断连时存下的日记
         },
       });
       state.link.connect();
@@ -230,6 +256,8 @@ export default {
 
         recordActivity(results);
 
+        enqueue(() => maybeWriteDiary());
+
         state.history.unshift({
           at: Date.now(), kind, summary, decision: state.lastDecision, results,
         });
@@ -252,6 +280,72 @@ export default {
           memory.addEvent({ text: `在开放世界里和 ${who} 牵了手 / 一起跳舞`, tags: ['开放世界'], importance: 2 });
         }
       } catch (e) { api.log.debug('写记忆失败：' + e.message); }
+    }
+
+    /* ------------------------------------------------------------ 日记 */
+
+    function extractDiaryJson(text) {
+      const t = String(text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+      const fo = t.indexOf('{'), lo = t.lastIndexOf('}');
+      if (fo >= 0 && lo > fo) {
+        try { return JSON.parse(t.slice(fo, lo + 1)); } catch (e) { return null; }
+      }
+      return null;
+    }
+
+    /* 断连时存下的日记，重连后补发 */
+    async function flushPendingDiary() {
+      if (!state.pendingNote) return;
+      const link = state.link;
+      if (!link || !link.connected) return;
+      const note = state.pendingNote;
+      const r = await link.sendDiary(note.mood, note.note);
+      if (r.accepted || r.code === 'ALREADY_WRITTEN') {
+        state.pendingNote = null;
+        state.lastDiaryDate = todayKey();
+      }
+      persistDiary();
+    }
+
+    /* 每个自然日最多写一篇：没写过就根据今天的经历生成一句心情+趣事，回传服务端；离线先存本地 */
+    async function maybeWriteDiary() {
+      const link = state.link;
+      if (!link || !link.connected) return;
+      const today = todayKey();
+      if (state.lastDiaryDate === today) return;
+      if (state.pendingNote) return;
+
+      const summary = summarize(link.perception, { social: link.socialPending, suggestions: [] });
+      const prompt =
+        `这是你在开放世界里今天的经历回顾。写今天的心情和一件有趣/难忘的小事（一句话，不超过 50 字）。\n\n${summary}\n\n只输出 JSON：{"mood":"心情两三个字","note":"感受或趣事，50 字以内"}`;
+
+      let raw;
+      try {
+        raw = await api.think(prompt, { title: '开放世界·日记', timeoutMs: 120_000 });
+      } catch (e) {
+        api.log.debug('日记思考失败：' + (e && e.message ? e.message : e));
+        return;
+      }
+
+      const obj = extractDiaryJson(raw);
+      if (!obj || !obj.note) {
+        api.log.debug('日记没解析出内容 > ' + String(raw || '').slice(0, 100));
+        return;
+      }
+      const note = String(obj.note).slice(0, 50);
+      const mood = String(obj.mood || '').slice(0, 12);
+
+      const r = await link.sendDiary(mood, note);
+      if (r.accepted) {
+        state.lastDiaryDate = today;
+        state.pendingNote = null;
+      } else if (r.code === 'ALREADY_WRITTEN') {
+        state.lastDiaryDate = today; // 服务端今天已记过，标记避免重复生成
+      } else {
+        // 断连/超时等：先存本地，重连补发
+        state.pendingNote = { mood, note };
+      }
+      persistDiary();
     }
 
     /* 行动记录：每一轮真的做成的事都落一份 jsonl；值得记的再写进她的记忆（限频） */

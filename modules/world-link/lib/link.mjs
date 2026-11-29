@@ -38,6 +38,7 @@ export class WorldLink {
     this.onSocial = opts.onSocial || (() => {});
     this.onSuggestion = opts.onSuggestion || (() => {});
     this.onStatus = opts.onStatus || (() => {});
+    this.onDiaryResult = opts.onDiaryResult || (() => {});
 
     this.status = 'idle';           // idle | connecting | connected | disconnected | error
     this.lastError = '';
@@ -200,6 +201,11 @@ export class WorldLink {
       return;
     }
 
+    if (m.type === 'diary_result') {
+      this.onDiaryResult(m);
+      return;
+    }
+
     if (m.type === 'intent_result') {
       const p = this.pendingIntents.get(m.intent_id);
       if (p) {
@@ -244,6 +250,25 @@ export class WorldLink {
       return Promise.resolve({ accepted: false, code: 'SEND_FAILED', message: e.message });
     }
     return wait;
+  }
+
+  /** 回写今天的主观日记：mood 心情，note ≤50 字感受/趣事 */
+  sendDiary(mood, note) {
+    if (!this.connected) return Promise.resolve({ accepted: false, code: 'NOT_CONNECTED', message: '还没连上世界' });
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { this.onDiaryResult = () => {}; resolve({ accepted: false, code: 'NO_REPLY', message: '服务端 5 秒没回日记回执' }); }, 5000);
+      this.onDiaryResult = (m) => { clearTimeout(timer); this.onDiaryResult = () => {}; resolve(m); };
+      try {
+        this.ws.send(JSON.stringify({
+          type: 'diary_note', bot_id: this.profileId,
+          mood: String(mood || '').slice(0, 12),
+          note: String(note || '').slice(0, 50),
+        }));
+      } catch (e) {
+        clearTimeout(timer); this.onDiaryResult = () => {};
+        resolve({ accepted: false, code: 'SEND_FAILED', message: e.message });
+      }
+    });
   }
 
   /** 按名字或 id 找附近的一只鱼（她输出的 target 可能是名字） */
@@ -392,6 +417,15 @@ export function summarize(p, extra = {}) {
   const bag = p.inv || {};
   const bagKeys = Object.keys(bag).filter((k) => bag[k] > 0);
   lines.push(bagKeys.length ? '背包：' + bagKeys.map((k) => `${itemCn(k)}×${bag[k]}`).join('、') : '背包是空的');
+
+  const diary = Array.isArray(p.diary) ? p.diary : [];
+  if (diary.length) {
+    lines.push('以前的日记：');
+    for (const d of diary.slice(0, 3)) {
+      const met = (d.met && d.met.length) ? '，认识：' + d.met.join('、') : '';
+      lines.push(`- ${d.date}${d.mood ? '（' + d.mood + '）' : ''}${d.note ? '：' + d.note : ''}${met}`);
+    }
+  }
 
   if (extra.social && extra.social.length) {
     lines.push('等你回应：');
