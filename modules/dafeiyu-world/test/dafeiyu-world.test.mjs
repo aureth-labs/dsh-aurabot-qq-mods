@@ -116,8 +116,8 @@ test('travelSeconds 有下限、按 1.15 m/s 算、不会被负距离算成负�
   assert.equal(travelSeconds(5, 5, 5, 5), 0.6, '原地不动也有 0.6 秒下限')
 })
 
-test('动作名单是全的，服务端支持的 25 个动作都在', () => {
-  assert.equal(ACTION_LIST.length, 25)
+test('动作名单是全的：服务端原生 25 个 + 本模块加的 upkeep', () => {
+  assert.equal(ACTION_LIST.length, 26)
   for (const a of ['move_to', 'say', 'mine', 'build', 'fish', 'door', 'invite', 'sleep']) {
     assert.ok(ACTION_LIST.includes(a), a)
   }

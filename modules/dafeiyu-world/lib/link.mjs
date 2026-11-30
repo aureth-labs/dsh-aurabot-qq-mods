@@ -13,11 +13,16 @@ export const ACTION_LIST = [
   'request_handhold', 'request_dance',
   'accept_social', 'reject_social', 'release_social',
   'mine', 'pickup', 'place', 'craft', 'build', 'buy', 'eat', 'sell', 'plant', 'harvest', 'cook', 'drink', 'door', 'invite', 'sit', 'sleep', 'fish',
+  // 本模块给本地世界加的 26 号动作：换日结账时把维护费交给服务端扣（服务端没有它就只能记账）
+  'upkeep',
 ];
 
 export class WorldLink {
   constructor(opts) {
     this.url = (opts.url || 'ws://127.0.0.1:26048').trim();
+    // 入口解析器：面板里填 https:// 固定域名时，每次（重）连都先问一下当前真实地址
+    this.resolveUrl = typeof opts.resolveUrl === 'function' ? opts.resolveUrl : null;
+    this.lastGoodUrl = '';
     // 动态档案身份：profileId + token 由服务端签发后存回；nickname 只在新建档时用
     this.profileId = (opts.profileId || opts.botId || '').trim();
     this.token = (opts.token || '').trim();
@@ -61,14 +66,50 @@ export class WorldLink {
       return;
     }
     if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+    if (this._resolving) return;
 
     this._closedByUser = false;
     clearTimeout(this._reconnectTimer);
     this.setStatus('connecting');
 
+    if (!this.resolveUrl) {
+      this._open(this.url);
+      return;
+    }
+
+    // 填的是 https:// 固定域名：先问一下当前真实入口，再连
+    this._resolving = true;
+    Promise.resolve()
+      .then(() => this.resolveUrl())
+      .then((url) => {
+        this._resolving = false;
+        const real = String(url || '').trim();
+        if (!/^wss?:\/\//i.test(real)) throw new Error('入口服务没给出 ws 地址');
+        this.url = real;
+        this.lastGoodUrl = real;
+        if (this._closedByUser) return;
+        this._open(real);
+      })
+      .catch((e) => {
+        this._resolving = false;
+        if (this._closedByUser) return;
+        if (this.lastGoodUrl) {
+          // 入口服务暂时问不到（比如卡了一下），先用上次连通过的地址，别直接掉线
+          this.log('warn', '问不到世界入口（' + e.message + '），先用上次的地址');
+          this._open(this.lastGoodUrl);
+          return;
+        }
+        this.setStatus('error', '问不到世界入口：' + e.message);
+        this._scheduleReconnect();
+      });
+  }
+
+  _open(url) {
+    if (this.ws && (this.ws.readyState === 0 || this.ws.readyState === 1)) return;
+
     let ws;
     try {
-      ws = new WebSocket(this.url);
+      ws = new WebSocket(url);
     } catch (e) {
       this.setStatus('error', '连接地址不对：' + e.message);
       this._scheduleReconnect();
@@ -114,6 +155,9 @@ export class WorldLink {
     this._delay = Math.min(RECONNECT_MAX, Math.round(this._delay * 1.6));
     this.log('info', `${Math.round(wait / 1000)} 秒后重连世界（${this.url}）`);
     this._reconnectTimer = setTimeout(() => this.connect(), wait);
+    // 重连计时器不该把进程钉住：面板/测试里模块被 dispose 掉以后，这条链要是还 ref 着，
+    // 宿主退出和 `node --test` 都会挂住（CI 里表现为这个步骤超时）。
+    this._reconnectTimer.unref?.();
   }
 
   disconnect() {

@@ -9,8 +9,10 @@
  */
 
 import { WorldLink, summarize, travelSeconds } from './lib/link.mjs'
+import { resolveEntryUrl } from './lib/entry.mjs'
 import { readJsonFile, writeJsonFile, appendJsonl } from './lib/store.mjs'
 import { remember } from './lib/memory.mjs'
+import { decideLocal, adviceCardFor, cashOf, upkeepOf } from './lib/engine.mjs'
 import {
   buildPlayPrompt, buildSocialPrompt, buildSuggestionPrompt,
   extractJson, normalizeActions,
@@ -51,32 +53,35 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)))
 export default {
   id: 'dafeiyu-world',
   name: '大肥鱼开放世界',
-  version: '1.1.0',
+  version: '1.2.3',
   api: 1,
-  description: '让大肥鱼以本人身份进入 3D 开放世界，自主观察、走动、说话、牵手；主人只能旁观和发建议。',
+  description: '让她以本人身份住进「大肥鱼开放世界」：镇里能住（广场、水井、长椅、路灯、公共花圃、8 块空地盖房、杂货铺），镇外能采（森林/采石场/草甸/麦田/湖边）；自主走动、说话、牵手、采集、盖房、烤鱼、种地、买卖，主人只能旁观和发建议。',
   navGroup: 'market',
   panel: 'panel.js',
 
   defaults: {
     enabled: true,
-    wsUrl: 'wss://epilogue-pregame-unscrew.ngrok-free.dev',
+    // 固定地址只做「入口发现」，真正的 wss 地址每次现问，所以以后换隧道也不影响已装的人
+    wsUrl: 'https://xiaoyu-world.serveousercontent.com',
     nickname: '小鲸',
     autoPlay: true,
     thinkEverySec: 90,
     actionsPerThink: 2,
     awakeOnly: true,
     rememberEvents: true,
+    wishesEngine: false,
   },
 
   settings: [
     { key: 'enabled', label: '接进世界', type: 'switch', hint: '关掉就断开，她回到只在 QQ 里待着' },
-    { key: 'wsUrl', label: '房间服务端', type: 'text', placeholder: 'wss://epilogue-pregame-unscrew.ngrok-free.dev' },
+    { key: 'wsUrl', label: '房间服务端', type: 'text', placeholder: 'https://xiaoyu-world.serveousercontent.com', hint: '填 https:// 会自动问当前入口（推荐）；也可以直接填 wss:// 地址' },
     { key: 'nickname', label: '她的名字', type: 'text', hint: '第一次上线时用这个名字建档；之后改名会同步到世界里' },
     { key: 'autoPlay', label: '自己玩', type: 'switch', hint: '关掉就只有主人开口时她才动' },
     { key: 'thinkEverySec', label: '多久想一次（秒）', type: 'number', min: 20, max: 600, step: 5, hint: '越短越烧 token，90 秒比较合适' },
     { key: 'actionsPerThink', label: '一次想几个动作', type: 'number', min: 1, max: 5, step: 1 },
     { key: 'awakeOnly', label: '只在她清醒时段行动', type: 'switch', hint: '跟随「自主活动」里的 7:00-24:00 设置' },
     { key: 'rememberEvents', label: '把世界里的事记进记忆', type: 'switch', hint: '牵手、跳舞这类，会在之后的聊天里想起来' },
+    { key: 'wishesEngine', label: '心愿层接管（本地决策，不花 token）', type: 'switch', hint: '打开后她自己按「目标→愿望」挑动作，不再每轮问模型；主人的建议会变成心愿卡，她可能不听并给出理由' },
   ],
 
   setup(api) {
@@ -98,6 +103,13 @@ export default {
       lastSocialAt: 0,
       lastSuggestAt: 0,
       profile: { profileId: '', token: '' },
+      advice: [],             // 主人的建议 → 心愿卡（带权重/过期）
+      goal: null,             // 当前唯一的那个目标
+      lastDo: {},             // 上一轮做过什么（连续同动作会降分）
+      lastWish: '',           // 面板用：她最想做什么
+      localNote: '',          // 面板用：这次为什么这么做 / 为什么没听
+      worldDay: 0,            // 上一次见到的世界日（换日时结账）
+      cash: { faucet: 0, sink: 0 },
     };
 
     /* 模块数据目录拿不到（权限/路径坏了）时返回空串，让存档那边的读写自己降级 */
@@ -132,6 +144,7 @@ export default {
       state.key = key;
       state.link = new WorldLink({
         url: s.wsUrl,
+        resolveUrl: () => resolveEntryUrl(s.wsUrl),
         profileId: cred.profileId || '',
         token: cred.token || '',
         nickname: s.nickname || '',
@@ -140,7 +153,13 @@ export default {
           fn.call(api.log, msg);
         },
         onCredentials: (c) => writeProfile(c),
-        onPerception: (p) => { state.lastError = ''; void p; },
+        onPerception: (p) => {
+          state.lastError = '';
+          // 换日结账：维护费算出来记进账本（扣款等 server 接口，见 settleDay）
+          const d = Number((p && p.env && p.env.day) || 0);
+          if (d && state.worldDay && d !== state.worldDay) settleDay(d);
+          if (d) state.worldDay = d;
+        },
         onEvent: (log) => {
           state.events.unshift({ at: Date.now(), text: log.text || '', kind: log.kind || '' });
           while (state.events.length > 40) state.events.pop();
@@ -154,6 +173,13 @@ export default {
         onSuggestion: (m) => {
           if (Date.now() - state.lastSuggestAt < 15_000) return;
           state.lastSuggestAt = Date.now();
+          // 心愿层接管时，建议不再直接塞进提示词，而是变成一张有期限的心愿卡
+          if (api.settings().wishesEngine) {
+            state.advice.push(adviceCardFor(String(m.text || '').slice(0, 80), { now: Date.now() }));
+            while (state.advice.length > 6) state.advice.shift();
+            api.log.debug('开放世界：收到一张心愿卡 > ' + String(m.text || '').slice(0, 40));
+            return;
+          }
           enqueue(() => runThink('suggestion', { text: m.text }));
         },
         onStatus: (st, err) => {
@@ -192,6 +218,9 @@ export default {
       const p = link.perception;
       if (!p) return null;
       if (state.houseBuilt) return null;    // 房子盖好了，剩下的时间是她自己的
+      // 名额满了就别再补位盖房：否则每一轮都被 HOUSE_LIMIT 拒回来，白烧一轮
+      const houseLimit = Number(p.houseLimit || 4);
+      if (Number(p.houseCount || 0) >= houseLimit) { state.houseBuilt = true; return null; }
       if ((p.objects || []).some((o) => o && (o.type === 'house' || o.item === 'house'))) {
         state.houseBuilt = true;           // 视野里已经有一间自己的房子，别再盖第二间
         return null;
@@ -285,6 +314,31 @@ export default {
             dropped = ['手上的活：模块补位'];
           }
         }
+        // 心愿层接管：本地按「目标 → 愿望打分 → 选一个 → 构造参数」，不花 token
+        if (!actions && kind === 'auto' && s.wishesEngine) {
+          const local = decideLocal(link.perception, {
+            now: Date.now(),
+            advice: state.advice,
+            lastDo: state.lastDo,
+          });
+          state.goal = local.goal || state.goal;
+          if (local.ok) {
+            actions = [{ action: local.action.id, params: local.action.params, say: '' }];
+            state.lastWish = (local.wish && local.wish.label) || local.action.id;
+            state.localNote = (local.wish && local.wish.reason) || '';
+            dropped = [];
+          } else {
+            state.lastWish = (local.wish && local.wish.label) || '';
+            state.localNote = local.code === 'NO_PARAMS'
+              ? '想做的动作这轮构造不出参数，先发呆'
+              : local.code === 'ADVICE_REFUSED'
+                ? (local.refused && local.refused[0] && local.refused[0].because) || '没听建议'
+                : '这轮没什么特别想做的';
+            actions = [{ action: 'idle', params: {}, say: '' }];
+            dropped = [];
+          }
+        }
+
         if (!actions) {
           raw = await api.think(prompt, { title: '开放世界·' + kind, timeoutMs: 120_000 });
           const norm = normalizeActions(extractJson(raw), link);
@@ -304,7 +358,7 @@ export default {
         for (const a of actions) {
           const before = link.perception && link.perception.self;
           const r = await link.act(a.action, a.params, a.say);
-          results.push({ action: a.action, say: a.say || '', ok: !!r.accepted, code: r.code || '', detail: r.detail || null });
+          results.push({ action: a.action, params: a.params || {}, say: a.say || '', ok: !!r.accepted, code: r.code || '', detail: r.detail || null });
           if (!r.accepted) {
             api.log.debug(`开放世界：${a.action} 被拒 ${r.code} ${r.message || ''}`);
             // 被拒的动作后面通常跟着依赖它的动作（比如牵手失败），直接停
@@ -333,6 +387,13 @@ export default {
           .join(' → ');
 
         recordActivity(results);
+        recordCash(results);
+
+        // 「连着做同一件事」计数器：下一轮同一个动作会降分（防止她原地刷）
+        const first = results[0] && results[0].action;
+        state.lastDo = first
+          ? { id: first, n: (state.lastDo && state.lastDo.id === first ? Number(state.lastDo.n || 0) + 1 : 1) }
+          : {};
 
         state.history.unshift({
           at: Date.now(), kind, summary, decision: state.lastDecision, results,
@@ -368,6 +429,84 @@ export default {
       reject_social: '拒绝了别人的请求',
       release_social: '松开了手',
     };
+
+    /* 现金流：只有买卖会动账。真正的收付由服务端执行，这里照同一张价目表记账，
+       日终在 settleDay 里和维护费一起结成一笔。 */
+    function recordCash(results) {
+      const at = Date.now();
+      for (const r of results) {
+        if (!r.ok) continue;
+        const cash = cashOf(r.action, r.params || {}, state.link && state.link.perception);
+        if (!cash) continue;
+        if (cash.kind === 'faucet') state.cash.faucet += cash.coins;
+        else state.cash.sink += cash.coins;
+        appendJsonl(dataPath('ledger.jsonl'), { t: at, day: state.worldDay || null, ...cash },
+          (e) => api.log.debug('写账本失败：' + e.message));
+      }
+    }
+
+    /* 换日结账：维护费按名下资产算出来（house/planter/lamp_post 各一口价）。
+       刻意只记账不扣款 —— 服务端没有扣费接口，硬扣就是凭空改钱；
+       真 sink 要等 server 加一个 upkeep 动作，这里先留口径和流水。 */
+    function settleDay(day) {
+      const p = (state.link && state.link.perception) || {};
+      const up = upkeepOf(p);
+      const net = state.cash.faucet - state.cash.sink;
+      const base = {
+        t: Date.now(), day, kind: 'day-close',
+        faucet: state.cash.faucet, sink: state.cash.sink, net,
+        upkeepRaw: up.raw,
+      };
+      state.cash = { faucet: 0, sink: 0 };
+
+      // 真扣款：服务端有 upkeep 就发过去，金额由服务端按自己的资产表算，
+      // 客户端只记账。服务端没有这个动作 / 断了 / 超时，都退回到「只记账」。
+      let done = false;
+      const write = (extra) => {
+        if (done) return;
+        done = true;
+        appendJsonl(dataPath('ledger.jsonl'), { ...base, ...extra },
+          (e) => api.log.debug('写日结失败：' + e.message));
+      };
+      const link = state.link;
+      if (!link || !up.raw) {
+        write({
+          upkeepCharged: false, upkeepFee: 0, upkeepPaid: 0, upkeepOwed: 0,
+          note: up.raw ? '这轮没有可用的连接，维护费只记账' : '没有需要维护的设施',
+        });
+        return;
+      }
+      const timer = setTimeout(() => write({
+        upkeepCharged: false, upkeepFee: 0, upkeepPaid: 0, upkeepOwed: 0,
+        note: '扣维护费超时，只记账',
+      }), 15_000);
+      Promise.resolve(link.act('upkeep', {}, ''))
+        .then((r) => {
+          clearTimeout(timer);
+          const d = (r && r.detail) || {};
+          if (r && r.accepted) {
+            write({
+              upkeepCharged: true,
+              upkeepFee: Number(d.fee || 0), upkeepPaid: Number(d.paid || 0),
+              upkeepOwed: Number(d.owed || 0), wallet: Number(d.wallet || 0),
+              capped: !!d.capped,
+              note: Number(d.paid || 0) > 0 ? '维护费已扣' : '服务端算出来这轮该交 0（按当日收入的 15% 封顶）',
+            });
+          } else {
+            write({
+              upkeepCharged: false, upkeepFee: up.raw, upkeepPaid: 0, upkeepOwed: up.raw,
+              note: '服务端不收维护费：' + String((r && (r.message || r.code)) || '未知原因'),
+            });
+          }
+        })
+        .catch((e) => {
+          clearTimeout(timer);
+          write({
+            upkeepCharged: false, upkeepFee: up.raw, upkeepPaid: 0, upkeepOwed: up.raw,
+            note: '扣维护费失败：' + (e && e.message ? e.message : '连接断了'),
+          });
+        });
+    }
 
     function recordActivity(results) {
       const done = results.filter((r) => r.ok && VERB[r.action]);
@@ -550,6 +689,7 @@ export default {
         status: link ? link.status : 'off',
         error: (link && link.lastError) || state.lastError || '',
         connected: !!(link && link.connected),
+        url: (link && link.url) || api.settings().wsUrl,
         profileId: (link && link.profileId) || state.profile.profileId || '',
         nickname: (link && link.selfName) || api.settings().nickname || '',
         tick: p ? p.tick : 0,
@@ -558,6 +698,12 @@ export default {
         idleStreak: state.idleStreak,
         thinking: state.thinking,
         lastBlocked: state.lastBlocked || '',
+        // 面板用：她最想做什么 / 这次为什么这么做（或为什么没听建议），以及还在有效期里的心愿卡
+        wish: state.lastWish || '',
+        note: state.localNote || '',
+        advice: state.advice.map((c) => ({
+          text: c.text, from: c.from, weight: c.weight, createdAt: c.createdAt, expiresAt: c.expiresAt,
+        })),
         history: state.history.slice(0, 6),
         events: state.events.slice(0, 8),
       };
