@@ -100,7 +100,7 @@ export function renderList(rows) {
 export default {
   id: 'chat-shield',
   name: '聊天屏蔽',
-  version: '1.1.0',
+  version: '1.1.1',
   api: 1,
   description: '群聊 / 私聊黑名单静默，被拉黑的人她一字不回；自动识别刷屏与机器人互刷，防对话污染。',
   defaults: DEFAULTS,
