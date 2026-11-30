@@ -52,6 +52,19 @@ function labelsOf(message) {
 function drawingOf(args = {}) {
   return Object.fromEntries(['prompt','image','images','format','shape','size','count'].filter(k => args[k] != null).map(k => [k,args[k]]))
 }
+function chatAddress(api, chatId) {
+  let parse
+  try { parse = api.lib('gateway/address.js').parseChatId } catch {}
+  if (parse) {
+    const address = parse(chatId)
+    return address?.platform === 'qq' ? address : null
+  }
+  const old = /^(group|private):(.+)$/u.exec(chatId || '')
+  return old ? {platform:'qq', kind:old[1], id:old[2]} : null
+}
+function isOwnerAccount(api, uid, platform) {
+  return typeof api.isOwner === 'function' ? api.isOwner(uid, platform) : String(uid) === String(api.config?.().ownerQQ || '')
+}
 
 const reasons = {
   REVISE: '请求核对未通过，尚未调用生图服务。请对照本轮要求和续改上下文调整绘图参数；改图需保留目标原图，指定了另一张素材图时也一并参考，不要改成无参考图重画。',
@@ -91,7 +104,9 @@ export function parseDecision(text, speakerCount) {
 export async function check(api, chatId, input, signal, drawing, report = () => {}) {
   const speakers = spokenLines(input.current, input.requesterId)
   if (!speakers.length) return 'UNCLEAR'
-  const [kind, id] = chatId.split(':')
+  const address = chatAddress(api, chatId)
+  if (!address) return 'UNAVAILABLE'
+  const {kind, id} = address
   const {provider, model, reasoningEffort} = api.core.hub.modelFor({kind, chatId, groupId:kind==='group' ? id : '', userId:kind==='private' ? id : ''}) || {}
   if (!provider || !model || input.current.length > 18000) return 'UNAVAILABLE'
   let text = '', usage, finish
@@ -148,10 +163,11 @@ export default {
       }
     })
     const off = api.dsh.on('tools/pre-execute', async (exec,next) => {
-      if (exec.name !== 'qq_draw_image' || !exec.agent) return next()
+      if (!['qq_draw_image', 'draw_image'].includes(exec.name) || !exec.agent) return next()
       const session = exec.agent.session
       const chatId = api.core.hub.chatOfSession(session.id)
-      if (!/^(group|private):/.test(chatId || '')) return next()
+      const address = chatAddress(api, chatId)
+      if (!address) return next()
       const read = () => requestOf(session.deriveMessages())
       const input = read()
       if (!input) return next()
@@ -161,7 +177,8 @@ export default {
       const drawing = drawingOf(args)
       const key = JSON.stringify(drawing)
       const cfg = api.config?.() || {}
-      const ownerId = chatId.startsWith('group:') && cfg.imageGen?.ownerOnly ? String(cfg.ownerQQ || '') : ''
+      const ownerId = address.kind === 'group' && cfg.imageGen?.ownerOnly
+        ? (input.senderIds || [String(cfg.ownerQQ || '')]).find(uid => uid && isOwnerAccount(api, uid, address.platform)) || '' : ''
       let turn = bySession.get(session)
       if (!turn || turn.id !== input.id || turn.ownerId !== ownerId) {
         const rows = speakerRows(input.current)
@@ -177,7 +194,7 @@ export default {
         turn = {id:input.id, ownerId, requesterId, decisions:new Map(), followup:[]}
         bySession.set(session,turn)
       }
-      const uid = chatId.startsWith('private:') ? chatId.slice(8) : turn.requesterId
+      const uid = address.kind === 'private' ? address.id : turn.requesterId
       // Only overlapping executions for the same chat turn share this inbox.
       let entries = waiting.get(chatId)
       if (!entries) waiting.set(chatId, entries = new Set())
@@ -196,7 +213,7 @@ export default {
           if (!entry || entry.revision !== revision || (entry.pending && entry.signal !== exec.signal)) {
             const signal = AbortSignal.any([lifetime.signal,AbortSignal.timeout(12000),exec.signal])
             entry = {revision, pending:true, signal:exec.signal}
-            entry.result = check(api,chatId,{...input,requesterId:chatId.startsWith('group:') ? turn.requesterId : undefined,followup:turn.followup.slice()},signal,drawing, reason => { entry.detail = reason })
+            entry.result = check(api,chatId,{...input,requesterId:address.kind === 'group' ? turn.requesterId : undefined,followup:turn.followup.slice()},signal,drawing, reason => { entry.detail = reason })
             turn.decisions.set(key,entry)
           }
           const verdict = await entry.result
@@ -208,7 +225,7 @@ export default {
           if (verdict !== 'DRAW') return {kind:'deny',reason:reasons[verdict] + (entry.detail ? `\n核对说明：${entry.detail}` : '')}
           const result = await next()
           if (result?.kind === 'allow' && ownerId && turn.requesterId === ownerId && input.senderIds?.includes(ownerId) && !cancelled()) {
-            approvals.set(exec, {key, ownerId, valid:() => !cancelled() && read()?.id === input.id && turn.followup.length === revision})
+            approvals.set(exec, {key, ownerId, platform:address.platform, valid:() => !cancelled() && read()?.id === input.id && turn.followup.length === revision})
           }
           return result
         }
@@ -225,7 +242,7 @@ export default {
         if (!grant) return false
         approvals.delete(exec)
         return grant.key === JSON.stringify(drawingOf(exec.arguments)) &&
-          grant.ownerId === String(api.config?.().ownerQQ || '') && grant.valid()
+          isOwnerAccount(api, grant.ownerId, grant.platform) && grant.valid()
       },
     }
   },

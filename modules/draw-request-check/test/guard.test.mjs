@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import guard, {requestOf, parseDecision} from '../index.mjs'
+import guard, {requestOf, parseDecision, check} from '../index.mjs'
 const approve = (...requestIds) => JSON.stringify({decision:'DRAW',requestIds})
 const deny = decision => JSON.stringify({decision,requestIds:[]})
 const user = (id, text) => ({role:'user',id,source:{kind:'aurabot'},content:[{type:'text',text}]})
@@ -11,6 +11,28 @@ test('only current chat input and adjacent exchange can support a draw',()=>{
  const messages=[group,{role:'assistant',content:[{type:'text',text:'有这些人物。'}]},privateMsg,runtime,{role:'user',source:{kind:'repeat-tool-reminder',form:'notice'},content:[]},{role:'tool',content:[]},{role:'assistant',content:[{type:'text',text:'我还可以画图。'}]}];
  assert.deepEqual(requestOf(messages),{id:'b',current:'【私聊】甲：换成蓝色',history:[{chat:'[1] 乙(12345)@了你：查人物',reply:'有这些人物。'}]});
  assert.equal(requestOf([...messages,user('scheduled','系统任务')]),null)
+})
+test('current host addresses and renamed draw tool use the same review path', async () => {
+ let hook, input, passed = 0, owner = '12345'
+ const current = user('current', '【群聊 测试】刚才新说的（2 条）\n[1] [23:01] 甲(12345)@了你：改成像素风\n[2] [23:01] 乙(23456)@了你：好家伙\n\n把这一段当成整体来回。')
+ current.source.speaker = {userIds:['12345','23456']}
+ const session = {id:'s',deriveMessages:()=>[current]}
+ const api = {
+  config:()=>({ownerQQ:'77777',imageGen:{ownerOnly:true}}), on(){}, onDispose(){},
+  isOwner:(uid, platform)=>platform === 'qq' && uid === owner,
+  lib:()=>({parseChatId:id=>id === 'qq:group:123' ? {platform:'qq',kind:'group',id:'123'} : null}),
+  core:{hub:{chatOfSession:()=> 'qq:group:123',modelFor:chat=>{assert.equal(chat.groupId,'123');return {provider:'p',model:'m'}}}},
+  dsh:{on:(_,f)=>{hook=f;return ()=>{}},llm:{async *stream(r){input=JSON.parse(r.messages[0].content[0].text);yield {type:'text-delta',text:approve(1)};yield {type:'finish',reason:{kind:'stop'}}}}},
+ }
+ const service=guard.setup(api)
+ const exec={name:'draw_image',arguments:{prompt:'像素车手'},agent:{session},signal:new AbortController().signal}
+ const result=await hook(exec,async()=>{passed++;return {kind:'allow'}})
+ assert.equal(result.kind,'allow');assert.equal(passed,1)
+ assert.deepEqual(input.请求者原话,[{id:1,text:'改成像素风'}])
+ assert.equal(service.consumeOwnerApproval(exec),true)
+ await hook(exec,async()=>({kind:'allow'}));owner='99999'
+ assert.equal(service.consumeOwnerApproval(exec),false,'identity changes invalidate the grant even if legacy ownerQQ remains')
+ assert.equal(await check(api,'feishu:group:123',{current:'x'},exec.signal,{}),'UNAVAILABLE')
 })
 async function harness(response, finish='stop', senders, config={}){
  let hook,receive,calls=0,passed=0,lastExec;const session={id:'s',deriveMessages:()=>[group]};let dispose;
