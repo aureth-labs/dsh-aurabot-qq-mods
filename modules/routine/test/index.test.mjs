@@ -98,7 +98,11 @@ test('三层覆盖：扰动 > 自记 > 底座', () => {
   assert.equal(ov.src, 'override')
 })
 
-test('注入：内容、长度、画图免责、system 不注入', () => {
+test('注入：内容、长度、画图免责、system 不注入', (t) => {
+  // 冻结时钟：注入内容按真实时刻判断作息，夜里（睡眠时段）会返回空串，
+  // 测试就随运行时间随机红。固定到 2026-11-16（周一）15:00 的白天。
+  const FIXED = new Date(2026, 10, 16, 15, 0, 0).getTime()
+  t.mock.timers.enable({ apis: ['Date'], now: FIXED })
   const { api, contexts } = makeApi({ settings: { enabled: true } })
   mod.setup(api)
   assert.equal(contexts.length, 1)

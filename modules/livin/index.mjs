@@ -47,7 +47,7 @@ const hhmm = (t) => { const d = new Date(t); return `${String(d.getHours()).padS
 export default {
   id: 'livin',
   name: '过日子',
-  version: '1.2.2',
+  version: '1.2.3',
   api: 1,
   category: 'desktop',
   tags: ['自主', '乐子', '生活'],

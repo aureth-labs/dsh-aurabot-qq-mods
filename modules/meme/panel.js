@@ -2,7 +2,7 @@ const { useState, useEffect, useRef } = React;
 return function MemePanel({ settings, save, toast }) {
   const [data, setData] = useState(null), [query, setQuery] = useState(''), [page, setPage] = useState(1);
   const [selected, setSelected] = useState(null), [preview, setPreview] = useState(null), [busy, setBusy] = useState(false), [alias, setAlias] = useState(''), [favoritesOnly, setFavoritesOnly] = useState(false);
-  const [changing, setChanging] = useState(false);
+  const [changing, setChanging] = useState(false), [splitLayout, setSplitLayout] = useState(false);
   const [rest, setRest] = useState(null), [restBase, setRestBase] = useState(null), [restGroups, setRestGroups] = useState(''), [restZone, setRestZone] = useState(''), [restSaving, setRestSaving] = useState(false);
   useEffect(() => {
     let active = true;
@@ -97,13 +97,31 @@ return function MemePanel({ settings, save, toast }) {
   const shortcutLabels = m => (m.shortcuts || []).map(s => s.humanized || (/^[^()[\]{}?*+|\\^$]+$/u.test(s.pattern) ? s.pattern : '')).filter(Boolean);
   const pages = Math.max(1, Math.ceil(filtered.length / 24));
   const currentPage = Math.min(page, pages);
+  const pageItems = filtered.slice((currentPage - 1) * 24, currentPage * 24);
   useEffect(() => { setPage(p => Math.min(p, pages)); }, [pages]);
   const show = async m => {
     const request = ++previewRequest.current;
-    setSelected(m); setPreview(null); setAlias(''); setBusy(true);
+    setSelected(m); setPreview(null); setAlias('');
+    if (disabled.includes(m.key)) { setBusy(false); return; }
+    setBusy(true);
     try { const r = await call('/preview', { key: m.key }); if (!r.base64) throw new Error(r.message || '预览生成失败'); if(request === previewRequest.current) setPreview(`data:${r.mime};base64,${r.base64}`); }
     catch (e) { if(request === previewRequest.current) toast(e.message); } finally { if(request === previewRequest.current) setBusy(false); }
   };
+  const pageItemKeys = pageItems.map(m => m.key).join('\n');
+  useEffect(() => {
+    if (!splitLayout || !data?.ready || !filtered.length) return;
+    show(pageItems[0]);
+  }, [splitLayout, data, pageItemKeys]);
+  const renderDetails = m => [
+    h('p', { key: 'keywords' }, '触发词：' + m.keywords.join(' / ')),
+    shortcutLabels(m).length > 0 && h('p', { key: 'shortcuts', className: 'ab-note', style: { overflowWrap: 'anywhere' } }, '快捷用法：' + shortcutLabels(m).join(' / ')),
+    h('p', { key: 'usage' }, `用法：#${m.keywords[0]}${m.params.maxImages ? ' @某人 或附图' : ''}${m.params.maxTexts ? ' ' + (m.params.defaultTexts.join(' / ') || '文字') : ''}`),
+    h('p', { key: 'options', className: 'ab-note' }, m.params.options.map(o => `--${o.field0.name}：${o.field0.description || ({ Boolean: 'true 或 false', String: '文字', Integer: '整数', Float: '数字' }[o.type])}`).join('；') || '无额外参数'),
+    busy ? h('p', { key: 'loading' }, '正在生成预览…') : preview && h('img', { key: 'preview', src: preview, alt: m.keywords[0] + '预览', style: { maxWidth: '100%', maxHeight: 360, display: 'block', marginBottom: 16 } }),
+    h('div', { key: 'add-alias', style: { display: 'flex', gap: 8 } },
+      h('input', { className: 'ab-input', placeholder: '添加自定义触发词', value: alias, onChange: e => setAlias(e.target.value) }),
+      h(ui.Btn, { onClick: async () => { if (!alias.trim() || /\s/.test(alias.trim()) || alias.length > 40) return toast('触发词须为 1–40 字且不含空格'); if(await saveSetting({ aliases: { ...aliases, [alias.trim()]: m.key } })) setAlias(''); } }, '添加')),
+    ...Object.entries(aliases).filter(([, k]) => k === m.key).map(([a]) => h('p', { key: `alias:${a}` }, a, ' ', h(ui.Btn, { onClick: async () => { const next = { ...aliases }; delete next[a]; await saveSetting({ aliases: next }); } }, '移除')))];
   return h('div', null,
     h(ui.Card, { title: '指定群：表情休息时段' },
       h('p', { className: 'ab-muted ab-small' }, '休息期间不回复群内表情指令；私聊和其他群不受影响。与聊天的静默时段独立。'),
@@ -130,9 +148,11 @@ return function MemePanel({ settings, save, toast }) {
         settings.downloadProxyEnabled === true && h('input', { className: 'ab-input', type: 'text', inputMode: 'url', autoComplete: 'off', spellCheck: false, 'aria-label': '安装下载的代理地址', title: '只用于下载表情库和扩展，支持 http:// 与 socks5://', placeholder: '代理地址，如 http://127.0.0.1:7890', style: { flex: '1 1 220px', minWidth: 180 }, value: settings.downloadProxy || '', onChange: e => saveSetting({ downloadProxy: e.target.value.trim() }) })),
       h('p', null, '聊天中发送“#表情列表”查看全部表情，发送“#表情详情 摸摸”查看用法。'),
       h('div', { style: { display: 'flex', gap: 16, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', marginBottom: 16 } },
-        h('label', { style: { display: 'flex', gap: 10, alignItems: 'center' } }, '目录列数',
-          h('select', { className: 'ab-input', 'aria-label': '目录列数', value: settings.indexColumns || 5, onChange: e => saveSetting({ indexColumns: Number(e.target.value) }) },
-            ...[4, 5, 6, 7].map(n => h('option', { key: n, value: n }, `${n} 列`)))),
+        h('div', { style: { display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' } },
+          h('label', { style: { display: 'flex', gap: 10, alignItems: 'center' } }, '目录列数',
+            h('select', { className: 'ab-input', 'aria-label': '目录列数', value: settings.indexColumns || 5, onChange: e => saveSetting({ indexColumns: Number(e.target.value) }) },
+              ...[4, 5, 6, 7].map(n => h('option', { key: n, value: n }, `${n} 列`)))),
+          h(ui.Btn, { onClick: () => { previewRequest.current++; setBusy(false); setSplitLayout(value => !value); }, 'aria-pressed': splitLayout, title: splitLayout ? '返回原来的卡片目录' : '左侧选择表情，右侧查看预览和用法' }, splitLayout ? '排版：左右' : '排版：卡片')),
         extension && h('div', null,
           h('div', { style: { display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' } },
             h('span', null, extension.installed ? `扩展库 · ${extension.count} 个模板` : '扩展库 · 未安装'),
@@ -143,8 +163,8 @@ return function MemePanel({ settings, save, toast }) {
       data?.ready && h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 16 } },
         h('input', { className: 'ab-input', placeholder: '搜索模板、触发词或标签', 'aria-label': '搜索模板', value: query, onChange: e => { setQuery(e.target.value); setPage(1); }, style: { flex: '1 1 240px' } }),
         h(ui.Btn, { onClick: () => { setFavoritesOnly(!favoritesOnly); setPage(1); } }, favoritesOnly ? '显示全部' : '只看收藏')),
-      data?.ready && h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(210px,1fr))', gap: 12 } },
-        ...filtered.slice((currentPage - 1) * 24, currentPage * 24).map(m => h('div', { key: m.key, style: { border: '1px solid var(--ab-border, #ddd)', borderRadius: 10, padding: 12 } },
+      data?.ready && !splitLayout && h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(210px,1fr))', gap: 12 } },
+        ...pageItems.map(m => h('div', { key: m.key, style: { border: '1px solid var(--ab-border, #ddd)', borderRadius: 10, padding: 12 } },
           h('strong', null, m.keywords[0]),
           h('div', { className: 'ab-muted ab-small', style: { margin: '6px 0', overflowWrap: 'anywhere' } }, m.keywords.join(' · ')),
           h('div', { className: 'ab-note' }, [m.params.maxImages ? `${range(m.params.minImages, m.params.maxImages)} 张图片` : '', m.params.maxTexts ? `${range(m.params.minTexts, m.params.maxTexts)} 段文字` : '', disabled.includes(m.key) ? '已禁用' : ''].filter(Boolean).join(' · ')),
@@ -152,20 +172,21 @@ return function MemePanel({ settings, save, toast }) {
             h(ui.Btn, { disabled: busy || disabled.includes(m.key), onClick: () => show(m) }, '预览 / 用法'),
             h(ui.Btn, { onClick: () => toggle('disabled', m.key) }, disabled.includes(m.key) ? '启用' : '禁用'),
             h(ui.Btn, { onClick: () => toggle('favorites', m.key) }, favorites.includes(m.key) ? '★' : '☆'))))),
+      data?.ready && splitLayout && filtered.length > 0 && h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 3fr)', gap: 24, alignItems: 'start' } },
+        h('div', { role: 'list', 'aria-label': '表情名称', style: { display: 'grid', gap: 2 } },
+          ...pageItems.map(m => h('button', { key: m.key, type: 'button', role: 'listitem', 'aria-pressed': selected?.key === m.key, onClick: () => show(m), style: { display: 'block', width: '100%', boxSizing: 'border-box', minHeight: 36, padding: '8px 10px', border: 0, borderLeft: `3px solid ${selected?.key === m.key ? 'var(--ab-primary, #7ca7e8)' : 'transparent'}`, borderRadius: 6, appearance: 'none', background: selected?.key === m.key ? 'var(--ab-hover, rgba(127, 127, 127, .12))' : 'transparent', color: 'inherit', font: 'inherit', fontWeight: selected?.key === m.key ? 600 : 400, textAlign: 'left', cursor: 'pointer', overflowWrap: 'anywhere' } }, m.keywords[0]))),
+        h('div', { role: 'region', 'aria-label': '预览 / 用法', style: { minWidth: 0 } }, selected && [
+          h('h3', { key: 'title', style: { margin: '0 0 8px' } }, selected.keywords[0]),
+          h('div', { key: 'description', className: 'ab-muted ab-small', style: { marginBottom: 8, overflowWrap: 'anywhere' } }, [selected.keywords.join(' · '), selected.params.maxImages ? `${range(selected.params.minImages, selected.params.maxImages)} 张图片` : '', selected.params.maxTexts ? `${range(selected.params.minTexts, selected.params.maxTexts)} 段文字` : '', disabled.includes(selected.key) ? '已禁用' : ''].filter(Boolean).join(' · ')),
+          h('div', { key: 'actions', style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 16 } },
+            h(ui.Btn, { onClick: () => toggle('disabled', selected.key) }, disabled.includes(selected.key) ? '启用' : '禁用'),
+            h(ui.Btn, { 'aria-label': favorites.includes(selected.key) ? '取消收藏' : '收藏', onClick: () => toggle('favorites', selected.key) }, favorites.includes(selected.key) ? '★ 已收藏' : '☆ 收藏')),
+          ...renderDetails(selected)])),
       data?.ready && !filtered.length && h('p', {className:'ab-muted'}, favoritesOnly ? '还没有匹配的收藏模板' : '未找到匹配的模板'),
       data?.ready && h('div', { style: { display: 'flex', gap: 12, alignItems: 'center', marginTop: 16 } },
         h(ui.Btn, { disabled: currentPage <= 1, onClick: () => setPage(currentPage - 1) }, '上一页'),
         h('span', null, `${filtered.length} 个 · ${currentPage}/${pages}`),
         h(ui.Btn, { disabled: currentPage >= pages, onClick: () => setPage(currentPage + 1) }, '下一页'))),
-    selected && h(ui.Card, { title: selected.keywords[0] },
-      h('p', null, '触发词：' + selected.keywords.join(' / ')),
-      shortcutLabels(selected).length > 0 && h('p', { className: 'ab-note', style: { overflowWrap: 'anywhere' } }, '快捷用法：' + shortcutLabels(selected).join(' / ')),
-      h('p', null, `用法：#${selected.keywords[0]}${selected.params.maxImages ? ' @某人 或附图' : ''}${selected.params.maxTexts ? ' ' + (selected.params.defaultTexts.join(' / ') || '文字') : ''}`),
-      h('p', { className: 'ab-note' }, selected.params.options.map(o => `--${o.field0.name}：${o.field0.description || ({ Boolean: 'true 或 false', String: '文字', Integer: '整数', Float: '数字' }[o.type])}`).join('；') || '无额外参数'),
-      busy ? h('p', null, '正在生成预览…') : preview && h('img', { src: preview, alt: selected.keywords[0] + '预览', style: { maxWidth: '100%', maxHeight: 360, display: 'block', marginBottom: 16 } }),
-      h('div', { style: { display: 'flex', gap: 8 } },
-        h('input', { className: 'ab-input', placeholder: '添加自定义触发词', value: alias, onChange: e => setAlias(e.target.value) }),
-        h(ui.Btn, { onClick: async () => { if (!alias.trim() || /\s/.test(alias.trim()) || alias.length > 40) return toast('触发词须为 1–40 字且不含空格'); if(await saveSetting({ aliases: { ...aliases, [alias.trim()]: selected.key } })) setAlias(''); } }, '添加')),
-      ...Object.entries(aliases).filter(([, k]) => k === selected.key).map(([a]) => h('p', { key: a }, a, ' ', h(ui.Btn, { onClick: async () => { const next = { ...aliases }; delete next[a]; await saveSetting({ aliases: next }); } }, '移除')))),
+    selected && !splitLayout && h(ui.Card, { title: selected.keywords[0] }, ...renderDetails(selected)),
     h(ui.Card, { title: '常用指令' }, h('p', { style: { whiteSpace: 'pre-line' } }, '#表情帮助\n#表情列表图片（完整目录图）\n#表情列表 [页码] / #表情搜索 关键词 [页码]\n#表情详情 名称 / #表情预览 名称\n#表情 随机 / #表情排行 / #表情状态\n主人：#表情禁用 名称 / #表情启用 名称 / #表情别名 新词=模板 / #表情开 / #表情关')));
 };

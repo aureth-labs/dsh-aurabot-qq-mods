@@ -231,7 +231,9 @@ test('/看梦：没有梦记时给可读提示，不抛错', () => {
 
 // ── 入睡 ─────────────────────────────────────────────────────────────────
 
-test('睡觉：写进状态（睡了 / 醒来时刻 / 段数 / 入睡用时），并把夜算成当天', async () => {
+test('睡觉：写进状态（睡了 / 醒来时刻 / 段数 / 入睡用时），并把夜算成当天', async (t) => {
+  // 冻结到白天：凌晨躺下会被算成前一天那一夜，这条用例是按「白天躺下」写的。
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 10, 16, 15, 0, 0).getTime() })
   const env = makeEnv({ reply: replyByPrompt(), settings: { cycles: 4 } })
   const r = await env.handle.sleep()
   assert.equal(r.ok, true)

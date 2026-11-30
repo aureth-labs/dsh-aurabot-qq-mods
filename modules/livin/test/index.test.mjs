@@ -28,7 +28,7 @@ const api = {
   dataDir: () => dir,
   dir,
   config: () => ({ ownerName: '老大', ownerQQ: '123' }),
-  settings: () => ({ enabled: true, wakeChance: 40, quietStart: 1, quietEnd: 8, idleMinutes: 20, dailyMax: 8, novelMode: novelModeVar }),
+  settings: () => ({ enabled: true, wakeChance: 40, quietStart: 0, quietEnd: 0, idleMinutes: 20, dailyMax: 8, novelMode: novelModeVar }),
   saveSettings: (patch) => { savedSettings = { ...(savedSettings || {}), ...patch } },
   log: { info() {}, warn() {}, error() {} },
   dsh: { webServer: { port: 59999 } },
@@ -71,7 +71,7 @@ await tickOnce()
 ok('安静时段挡住', lastHist().gate === '睡觉时段')
 
 // 4) 主人刚聊过（只认主人私聊时间戳）
-api.settings = () => ({ enabled: true, wakeChance: 40, quietStart: 1, quietEnd: 8, idleMinutes: 20, dailyMax: 8 })
+api.settings = () => ({ enabled: true, wakeChance: 40, quietStart: 0, quietEnd: 0, idleMinutes: 20, dailyMax: 8 })
 hubOwnerAt = Date.now() - 5 * MIN
 await tickOnce()
 ok('主人刚聊过挡住', lastHist().gate === '主人刚聊过')
@@ -84,12 +84,12 @@ ok('自排程没到挡住', lastHist().gate === '她自己定的还没到')
 
 // 6) 概率没中
 hooks.set({ nextWakeAt: 0 })
-api.settings = () => ({ enabled: true, wakeChance: 0, quietStart: 1, quietEnd: 8, idleMinutes: 20, dailyMax: 8 })
+api.settings = () => ({ enabled: true, wakeChance: 0, quietStart: 0, quietEnd: 0, idleMinutes: 20, dailyMax: 8 })
 await tickOnce()
 ok('概率挡住', lastHist().gate === '这一轮没醒')
 
 // 7) 额度用完（wakeChance=100 才能走到这道闸）
-api.settings = () => ({ enabled: true, wakeChance: 100, quietStart: 1, quietEnd: 8, idleMinutes: 20, dailyMax: 8 })
+api.settings = () => ({ enabled: true, wakeChance: 100, quietStart: 0, quietEnd: 0, idleMinutes: 20, dailyMax: 8 })
 hooks.set({ doneCount: 8 })
 await tickOnce()
 ok('额度挡住', lastHist().gate === '今天额度用完')
@@ -97,7 +97,7 @@ ok('额度挡住', lastHist().gate === '今天额度用完')
 // 8) 完整醒来流程：喝水（挑水 → 回味+自排程 45 分钟 → 不分享）
 hooks.set({ doneCount: 0, nextWakeAt: 0, perJoy: {}, lastShareAt: 0 })
 thinkQueue = ['没什么想法，就想起来活动一下\n选择：喝口水歇歇眼', '水有点凉，不过挺舒服\n下次：45分钟']
-api.settings = () => ({ enabled: true, wakeChance: 100, quietStart: 1, quietEnd: 8, idleMinutes: 20, dailyMax: 8, shareChance: 0, shareGapMin: 90 })
+api.settings = () => ({ enabled: true, wakeChance: 100, quietStart: 0, quietEnd: 0, idleMinutes: 20, dailyMax: 8, shareChance: 0, shareGapMin: 90 })
 await wakeOnce()
 let s = stateOf()
 ok('醒来记 done', findHist((h) => h.event === 'done')?.joy === '喝口水歇歇眼')
@@ -132,7 +132,7 @@ ok('不想动记 skipped', lastHist().event === 'skipped' && lastHist().gate ===
 // 11) 小游戏执行器 + 分享 sent
 hooks.set({ perJoy: {}, lastShareAt: 0 })
 thinkQueue = ['手痒了\n选择：玩一局小游戏', '赢了！2048上了1200\n下次：90分钟']
-api.settings = () => ({ enabled: true, wakeChance: 100, quietStart: 1, quietEnd: 8, idleMinutes: 20, dailyMax: 8, shareChance: 100, shareGapMin: 30 })
+api.settings = () => ({ enabled: true, wakeChance: 100, quietStart: 0, quietEnd: 0, idleMinutes: 20, dailyMax: 8, shareChance: 100, shareGapMin: 30 })
 await wakeOnce()
 ok('小游戏 done 且成绩进历史', findHist((h) => h.event === 'done')?.detail?.includes('2048'))
 const shareEvt = findHist((h) => h.event === 'share')
@@ -163,7 +163,7 @@ const server = createServer((req, res) => { res.end(JSON.stringify({ ok: true })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 api.dsh.webServer.port = server.address().port
 hooks.set({ perJoy: {}, lastShareAt: 0 })
-api.settings = () => ({ enabled: true, wakeChance: 100, quietStart: 1, quietEnd: 8, idleMinutes: 20, dailyMax: 8, shareChance: 0, novelMode: novelModeVar })
+api.settings = () => ({ enabled: true, wakeChance: 100, quietStart: 0, quietEnd: 0, idleMinutes: 20, dailyMax: 8, shareChance: 0, novelMode: novelModeVar })
 thinkQueue = ['去刷会儿\n选择：刷会儿抖音', '刷到一只猫\n下次：100分钟']
 await wakeOnce()
 ok('douyin 触发成功', findHist((h) => h.event === 'done')?.detail?.includes('已经开始刷了'))

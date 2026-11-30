@@ -34,7 +34,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)))
 export default {
   id: 'world-link',
   name: '开放世界',
-  version: '0.1.0',
+  version: '0.1.4',
   api: 1,
   description: '让大肥鱼以本人身份进入 3D 开放世界，自主观察、走动、说话、牵手；主人只能旁观和发建议。',
   navGroup: 'market',
@@ -77,6 +77,8 @@ export default {
       lastSocialAt: 0,
       lastSuggestAt: 0,
       profile: { profileId: '', token: '' },
+      lastDiaryDate: '',
+      pendingNote: null,
     };
 
     /* 档案凭证（profileId + token）持久化在模块数据文件里，不写进面板配置 */
@@ -92,6 +94,45 @@ export default {
         state.profile = { profileId: cred.profileId || '', token: cred.token || '' };
         fs.writeFileSync(api.dataDir('profile.json'), JSON.stringify(state.profile, null, 1), 'utf8');
       } catch (e) { api.log.debug('写档案凭证失败：' + e.message); }
+    }
+
+    /* 日记进度：lastDate 已写过日记的自然日；pendingNote 断连时待补发的主观日记 */
+    function readDiaryStore() {
+      try {
+        const f = api.dataDir('diary.json');
+        if (fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, 'utf8')) || {};
+      } catch (e) { api.log.debug('读日记存档失败：' + e.message); }
+      return {};
+    }
+    function persistDiary() {
+      try {
+        fs.writeFileSync(api.dataDir('diary.json'), JSON.stringify(
+          { lastDate: state.lastDiaryDate, pendingNote: state.pendingNote }, null, 1), 'utf8');
+      } catch (e) { api.log.debug('写日记存档失败：' + e.message); }
+    }
+    function todayKey() {
+      const d = new Date();
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+    (function initDiary() {
+      const d = readDiaryStore();
+      state.lastDiaryDate = d.lastDate || '';
+      state.pendingNote = d.pendingNote || null;
+    })();
+
+    /* 单独的动作调试日志：记每轮决策的原始输出、被丢弃动作、每个动作的服务端回执。
+       与 activities.jsonl（只记成功做成的事）分开，便于排查“动作没生效/被拒”。 */
+    const DEBUG_LOG_FILE = 'debug.log';
+    const DEBUG_LOG_MAX = 512 * 1024;
+    function debugLog(event, extra) {
+      try {
+        const f = api.dataDir(DEBUG_LOG_FILE);
+        if (fs.existsSync(f) && fs.statSync(f).size > DEBUG_LOG_MAX) {
+          const kept = fs.readFileSync(f, 'utf8').split('\n').slice(-500).join('\n');
+          fs.writeFileSync(f, kept, 'utf8');
+        }
+        fs.appendFileSync(f, JSON.stringify(Object.assign({ t: Date.now(), event }, extra || {})) + '\n', 'utf8');
+      } catch (e) { api.log.debug('写 debug 日志失败：' + e.message); }
     }
 
     /* ------------------------------------------------------------ 建连接 */
@@ -136,7 +177,8 @@ export default {
         },
         onStatus: (st, err) => {
           if (st === 'error') state.lastError = err;
-          if (st === 'connected') state.lastThinkAt = 0;         // 进场后马上想一次
+          debugLog('status', { status: st, err: err || '' });
+          if (st === 'connected') { state.lastThinkAt = 0; void flushPendingDiary(); }         // 进场后马上想一次；补发断连时存下的日记
         },
       });
       state.link.connect();
@@ -166,11 +208,11 @@ export default {
 
     async function runThink(kind, extra) {
       const link = ensure();
-      if (!link || !link.connected) return;
-      if (!link.perceptionFresh) return;
+      if (!link || !link.connected) { debugLog('skip', { kind, reason: 'not_connected' }); return; }
+      if (!link.perceptionFresh) { debugLog('skip', { kind, reason: 'stale_perception' }); return; }
       const s = api.settings();
-      if (kind === 'auto' && (!s.autoPlay || !awakeNow())) return;
-      if (state.thinking) return;
+      if (kind === 'auto' && (!s.autoPlay || !awakeNow())) { debugLog('skip', { kind, reason: 'auto_play_off_or_asleep' }); return; }
+      if (state.thinking) { debugLog('skip', { kind, reason: 'thinking_lock' }); return; }
 
       state.thinking = true;
       state.lastThinkAt = Date.now();
@@ -200,6 +242,8 @@ export default {
         const { actions, dropped } = normalizeActions(extractJson(raw), link);
         if (kind === 'auto' || kind === 'suggestion') link.socialPending.length = 0;
 
+        debugLog('decide', { kind, dropped, actionCount: actions.length, raw: String(raw || '').slice(0, 200) });
+
         if (!actions.length) {
           state.lastDecision = '这次没想出能做的动作' + (dropped.length ? '（' + dropped[0] + '）' : '');
           api.log.debug('开放世界：模型没给有效动作 > ' + String(raw || '').slice(0, 120));
@@ -210,7 +254,9 @@ export default {
         for (const a of actions) {
           const before = link.perception && link.perception.self;
           const r = await link.act(a.action, a.params, a.say);
-          results.push({ action: a.action, say: a.say || '', ok: !!r.accepted, code: r.code || '', detail: r.detail || null });
+          const confirmed = r.confirmed !== false;   // 服务端回执无此字段视为已确认；超时未确认显式 false
+          results.push({ action: a.action, say: a.say || '', ok: !!r.accepted, confirmed, code: r.code || '', detail: r.detail || null });
+          debugLog('act', { action: a.action, params: a.params, ok: !!r.accepted, confirmed, code: r.code || '', message: r.message || '', detail: r.detail || null });
           if (!r.accepted) {
             api.log.debug(`开放世界：${a.action} 被拒 ${r.code} ${r.message || ''}`);
             // 被拒的动作后面通常跟着依赖它的动作（比如牵手失败），直接停
@@ -221,14 +267,16 @@ export default {
           } else {
             await sleep(900);
           }
-          if (a.action === 'accept_social' && r.accepted) rememberSocial(link, a.params.request_id);
+          if (a.action === 'accept_social' && r.accepted && confirmed) rememberSocial(link, a.params.request_id);
         }
 
         state.lastDecision = results
-          .map((x) => `${x.action}${x.say ? '「' + x.say + '」' : ''}${x.ok ? '' : '×'}`)
+          .map((x) => `${x.action}${x.say ? '「' + x.say + '」' : ''}${x.ok ? (x.confirmed ? '' : '?') : '×'}`)
           .join(' → ');
 
         recordActivity(results);
+
+        enqueue(() => maybeWriteDiary());
 
         state.history.unshift({
           at: Date.now(), kind, summary, decision: state.lastDecision, results,
@@ -254,6 +302,72 @@ export default {
       } catch (e) { api.log.debug('写记忆失败：' + e.message); }
     }
 
+    /* ------------------------------------------------------------ 日记 */
+
+    function extractDiaryJson(text) {
+      const t = String(text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+      const fo = t.indexOf('{'), lo = t.lastIndexOf('}');
+      if (fo >= 0 && lo > fo) {
+        try { return JSON.parse(t.slice(fo, lo + 1)); } catch (e) { return null; }
+      }
+      return null;
+    }
+
+    /* 断连时存下的日记，重连后补发 */
+    async function flushPendingDiary() {
+      if (!state.pendingNote) return;
+      const link = state.link;
+      if (!link || !link.connected) return;
+      const note = state.pendingNote;
+      const r = await link.sendDiary(note.mood, note.note);
+      if (r.accepted || r.code === 'ALREADY_WRITTEN') {
+        state.pendingNote = null;
+        state.lastDiaryDate = todayKey();
+      }
+      persistDiary();
+    }
+
+    /* 每个自然日最多写一篇：没写过就根据今天的经历生成一句心情+趣事，回传服务端；离线先存本地 */
+    async function maybeWriteDiary() {
+      const link = state.link;
+      if (!link || !link.connected) return;
+      const today = todayKey();
+      if (state.lastDiaryDate === today) return;
+      if (state.pendingNote) return;
+
+      const summary = summarize(link.perception, { social: link.socialPending, suggestions: [] });
+      const prompt =
+        `这是你在开放世界里今天的经历回顾。写今天的心情和一件有趣/难忘的小事（一句话，不超过 50 字）。\n\n${summary}\n\n只输出 JSON：{"mood":"心情两三个字","note":"感受或趣事，50 字以内"}`;
+
+      let raw;
+      try {
+        raw = await api.think(prompt, { title: '开放世界·日记', timeoutMs: 120_000 });
+      } catch (e) {
+        api.log.debug('日记思考失败：' + (e && e.message ? e.message : e));
+        return;
+      }
+
+      const obj = extractDiaryJson(raw);
+      if (!obj || !obj.note) {
+        api.log.debug('日记没解析出内容 > ' + String(raw || '').slice(0, 100));
+        return;
+      }
+      const note = String(obj.note).slice(0, 50);
+      const mood = String(obj.mood || '').slice(0, 12);
+
+      const r = await link.sendDiary(mood, note);
+      if (r.accepted) {
+        state.lastDiaryDate = today;
+        state.pendingNote = null;
+      } else if (r.code === 'ALREADY_WRITTEN') {
+        state.lastDiaryDate = today; // 服务端今天已记过，标记避免重复生成
+      } else {
+        // 断连/超时等：先存本地，重连补发
+        state.pendingNote = { mood, note };
+      }
+      persistDiary();
+    }
+
     /* 行动记录：每一轮真的做成的事都落一份 jsonl；值得记的再写进她的记忆（限频） */
     const VERB = {
       mine: '采了东西',
@@ -267,7 +381,8 @@ export default {
     };
 
     function recordActivity(results) {
-      const done = results.filter((r) => r.ok && VERB[r.action]);
+      // 未确认（回执超时）的动作不写长期记忆：动作可能没真正落地，等下一份感知核实后再记
+      const done = results.filter((r) => r.ok && r.confirmed !== false && VERB[r.action]);
       if (!done.length) return;
 
       const text = '在世界里' + done.map((r) => {
@@ -320,13 +435,13 @@ export default {
         name: 'world_act',
         description: '在 3D 开放世界里做一件事：走动、说话、牵手、跳舞、答应或拒绝请求、松手、采集、摆放、盖房子。只有连上世界时有用。',
         properties: {
-          action: { type: 'string', enum: ['move_to', 'idle', 'say', 'request_handhold', 'request_dance', 'accept_social', 'reject_social', 'release_social', 'mine', 'pickup', 'place', 'build'], description: '要做的动作' },
-          target: { type: 'string', description: '牵手/跳舞写对方名字；答应/拒绝写 request_id；mine 写物件 id' },
+          action: { type: 'string', enum: ['move_to', 'idle', 'say', 'request_handhold', 'request_dance', 'accept_social', 'reject_social', 'release_social', 'mine', 'pickup', 'place', 'build', 'give', 'fish', 'cook'], description: '要做的动作' },
+          target: { type: 'string', description: '牵手/跳舞写对方名字；答应/拒绝写 request_id；mine 写物件 id；give 写对方名字' },
           place: { type: 'string', description: 'move_to 的目的地名：湖边 / 台地（不给地名就用 x、z 坐标）' },
           x: { type: 'number', description: 'move_to / place / build 的 x 坐标' },
           z: { type: 'number', description: 'move_to / place / build 的 z 坐标' },
-          item: { type: 'string', description: 'place 要摆放的物品（背包里要有）：wood / stone / fiber / flower' },
-          recipe: { type: 'string', description: 'build 的配方名：house（小木屋，要 10 个 wood）' },
+          item: { type: 'string', description: 'place 要摆放的物品 / give 要递的物品（背包里要有）：wood / stone / fiber / flower / fish / cooked' },
+          recipe: { type: 'string', description: 'build 的配方名：house 小木屋(wood×10) / house2 中木屋(wood×20+stone×5) / house3 大木屋(wood×42+stone×15) / campfire 篝火(stone×5) / basket 花篮(fiber×3+flower×2) / fence 栅栏(wood×2)' },
           say: { type: 'string', description: '顺带说一句话（可选）' },
         },
         required: ['action'],
@@ -365,6 +480,13 @@ export default {
               return { ok: false, message: 'build 要给 x / z 坐标（身边 5m 内）' };
             }
             params = { recipe: String(args.recipe || 'house'), x: Number(args.x), z: Number(args.z) };
+          } else if (a === 'give') {
+            const e = link.findEntity(args.target);
+            if (!e) return { ok: false, message: `附近没找到 ${args.target || '（没写名字）'}，先用 world_look 看有谁` };
+            if (!args.item) return { ok: false, message: 'give 要写给什么物品（wood/stone/fiber/flower/fish/cooked）' };
+            params = { target_entity: e.id, item: String(args.item).trim(), count: Math.max(1, Number(args.count) || 1) };
+          } else if (a === 'fish' || a === 'cook') {
+            params = {};
           }
 
           const r = await link.act(a, params, args.say);

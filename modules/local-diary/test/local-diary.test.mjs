@@ -520,8 +520,8 @@ test('面板刷新：手写进文件夹的一篇，重扫之后 /status 和 /rea
   await api.routes['/run']()
 
   // 绕过 run() 直接往文件夹里放一篇（人自己写文件，模块内存里的索引不知道）
-  const hand = join(inst.folder(), '2026-11-30.md')
-  writeFileSync(hand, '---\ndate: 2026-11-30\nmood: 平静\n---\n手写的一篇，先在纸上写好再敲进来。\n', 'utf8')
+  const hand = join(inst.folder(), '2020-01-02.md')
+  writeFileSync(hand, '---\ndate: 2020-01-02\nmood: 平静\n---\n手写的一篇，先在纸上写好再敲进来。\n', 'utf8')
 
   const stale = await api.routes['/status']()
   assert.equal(stale.items.some((x) => x.file === hand), false, '只读 /status 是看不见手写那篇的')
@@ -529,7 +529,7 @@ test('面板刷新：手写进文件夹的一篇，重扫之后 /status 和 /rea
   await api.routes['/rescan']()   // 面板刷新时先调它
   const hit = (await api.routes['/status']()).items.find((x) => x.file === hand)
   assert.ok(hit, '重扫之后要看得见')
-  assert.equal(hit.day, '2026-11-30')
+  assert.equal(hit.day, '2020-01-02')
   assert.equal(hit.mood, '平静')
 
   api.posted = { file: hand }

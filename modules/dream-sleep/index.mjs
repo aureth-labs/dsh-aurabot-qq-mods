@@ -209,7 +209,7 @@ function cleanText(text) {
 export default {
   id: 'dream-sleep',
   name: '做梦睡觉',
-  version: '3.0.1',
+  version: '3.0.2',
   api: 1,
   description: '按真人的睡眠周期睡：一晚分几段做梦、梦里有时间轴和选择、会忘、早上只记得一点；梦的余韵会渗进人格；桌宠会真的躺下',
 
