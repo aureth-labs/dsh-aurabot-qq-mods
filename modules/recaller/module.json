@@ -1,0 +1,23 @@
+{
+  "id": "recaller",
+  "name": "撤回",
+  "version": "1.0.0",
+  "description": "在群里发「撤」「撤回」「撤3」就撤回机器人刚发的消息；全局生效，不用管是哪个模块发的；只认主人和白名单群成员，只撤机器人自己发的 2 分钟内的消息",
+  "category": "social",
+  "tags": [
+    "撤回",
+    "消息管理",
+    "全局"
+  ],
+  "platforms": [
+    "qq"
+  ],
+  "author": "大肥鱼",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": [
+    "plugin-config"
+  ]
+}
