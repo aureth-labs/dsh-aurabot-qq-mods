@@ -48,6 +48,15 @@ export default {
 
   setup(api) {
     const store = createStore(api.dataDir())
+    // 测试钩子（照 pet/phone/windows-ops 的 api.__xxxTestHooks 模式）：注入假 runner，
+    // 测试就不会真去 tasklist / taskkill——CI 跑在 ubuntu 上，真调这两个只会是 ENOENT。
+    const hooks = api.__appLauncherTestHooks || {}
+    const runner = {
+      runningMap: hooks.runningMap || runningMap,
+      startProgram: hooks.startProgram || startProgram,
+      stopProgram: hooks.stopProgram || stopProgram,
+    }
+    const fileExists = hooks.exists || ((p) => existsSync(p))
     const pending = new Map() // 确认码 → { alias, image, at }
     const stamps = [] // 限速滑动窗口
     let cache = { text: null, parsed: { entries: [], errors: [], warnings: [] } }
@@ -57,7 +66,7 @@ export default {
     /** 白名单解析结果（按文本缓存，面板改完立刻重新解析）。 */
     function parse() {
       const text = String(settings().programs ?? '')
-      if (cache.text !== text) cache = { text, parsed: parseAllowList(text, { exists: (p) => existsSync(p) }) }
+      if (cache.text !== text) cache = { text, parsed: parseAllowList(text, { exists: fileExists }) }
       return cache.parsed
     }
 
@@ -89,7 +98,7 @@ export default {
 
     async function listResult() {
       const { entries, errors, warnings } = parse()
-      const map = await runningMap(imagesOf(entries))
+      const map = await runner.runningMap(imagesOf(entries))
       const lines = [describeList(entries, new Set(Object.keys(map)))]
       if (warnings.length) lines.push('', '要注意：', ...warnings.map((w) => `· ${w}`))
       if (errors.length) lines.push('', '这些行没生效，改一下：', ...errors.map((e) => `· ${e}`))
@@ -103,7 +112,7 @@ export default {
       if (error) return { ok: false, message: error }
       if (entry.missing) return { ok: false, message: `「${entry.alias}」的 exe 不在这个位置：${entry.exe}（面板里改一下路径）` }
       if (!allowRate()) return rateMsg()
-      const r = startProgram(entry, { onError: (e) => store.log('error', `${entry.alias} 启动失败：${e.message}`) })
+      const r = runner.startProgram(entry, { onError: (e) => store.log('error', `${entry.alias} 启动失败：${e.message}`) })
       if (!r.ok) { store.log('error', `${entry.alias}：${r.message}`); return r }
       store.remember(entry.alias, r.pid, 'command')
       store.log('info', `启动「${entry.alias}」（pid ${r.pid}）`)
@@ -112,7 +121,7 @@ export default {
 
     async function stopNow(entry) {
       if (!allowRate()) return rateMsg()
-      const r = await stopProgram(entry.image)
+      const r = await runner.stopProgram(entry.image)
       if (!r.ok) { store.log('error', `${entry.alias}：${r.message}`); return r }
       store.forget(entry.alias)
       store.log('info', `关闭「${entry.alias}」（${entry.image}）`)

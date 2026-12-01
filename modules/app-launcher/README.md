@@ -98,7 +98,7 @@ node --test modules/app-launcher/test/programs.test.mjs modules/app-launcher/tes
 ```
 
 - `programs.test.mjs`：白名单解析、拒绝规则、CSV 解析。
-- `setup.test.mjs`：用假 api 跑 `setup()`，验证命令/工具挂载、主人限制、确认码一次性与过期。白名单里放的是不存在的 exe，测试不启动任何真程序。
+- `setup.test.mjs`：用假 api + 假 runner 跑 `setup()`，验证命令/工具挂载、主人限制、限速、确认码一次性与过期。**不启动任何真进程、不查 tasklist**，所以 Linux/CI 上也能跑（真跑 `tasklist`/`taskkill` 在非 Windows 上只会是 ENOENT）。
 
 `npm run pack` 会真的把入口加载一次（`smokeTest`），确认 `id` / `version` / `api` 和 `module.json` 对得上。
 
