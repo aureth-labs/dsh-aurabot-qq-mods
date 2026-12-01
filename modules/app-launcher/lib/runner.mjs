@@ -41,18 +41,40 @@ export function parseTasklist(text) {
   return rows
 }
 
+/**
+ * tasklist 的输出按控制台代码页编码（中文系统是 936/GBK），Node 默认按 UTF-8 解，
+ * 中文映像名（哔哩哔哩.exe 这种）会被解成一串 U+FFFD，跟白名单里的名字永远对不上。
+ * 这里两种解码都试一次、取并集：ASCII 名两边结果一样，中文名至少有一种能对上。
+ * （Node 22 自带 full-icu，TextDecoder('gbk') 可用；万一编译时裁掉了就只用 UTF-8。）
+ */
+export function decodeTasklist(raw) {
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw ?? ''))
+  const texts = []
+  for (const enc of ['utf-8', 'gbk']) {
+    try { texts.push(new TextDecoder(enc).decode(buf)) } catch { /* 这套 ICU 不认识 gbk：跳过 */ }
+  }
+  return texts
+}
+
 /** 一次查完全部白名单程序，返回 { image: [pid...] }。查不动就当全部没开（不抛）。 */
 export async function runningMap(images) {
   const want = new Set([...images].map((i) => String(i).toLowerCase()))
   if (!want.size) return {}
   let out
   try {
-    out = await run('tasklist', ['/FO', 'CSV', '/NH'], { timeout: 15000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 })
+    out = await run('tasklist', ['/FO', 'CSV', '/NH'], { timeout: 15000, windowsHide: true, maxBuffer: 8 * 1024 * 1024, encoding: 'buffer' })
   } catch (error) {
     return {}
   }
   const map = {}
-  for (const row of parseTasklist(out.stdout)) if (want.has(row.image)) (map[row.image] ||= []).push(row.pid)
+  const seen = new Set()
+  for (const text of decodeTasklist(out.stdout)) {
+    for (const row of parseTasklist(text)) {
+      if (!want.has(row.image) || seen.has(row.pid)) continue
+      seen.add(row.pid)
+      ;(map[row.image] ||= []).push(row.pid)
+    }
+  }
   return map
 }
 
