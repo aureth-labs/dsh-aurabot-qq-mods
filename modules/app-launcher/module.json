@@ -1,0 +1,14 @@
+{
+  "id": "app-launcher",
+  "name": "开程序",
+  "version": "1.0.0",
+  "description": "按主人配置的白名单启动/关闭本机程序（微信、游戏、播放器……）：可执行文件、固定参数、工作目录全部写死在白名单里，AI 只能按别名点开点关，不能拼命令行；默认仅主人私聊可用，关程序前要一次确认。",
+  "category": "desktop",
+  "tags": ["启动程序", "开程序", "关闭程序", "进程", "桌面"],
+  "author": "qq2165512864",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem", "process"]
+}
