@@ -215,8 +215,15 @@ export default {
     } })
 
     // ================= 工具面（只在主人私聊的轮次挂出来）=================
-    api.tool(({ chat, level }) => {
-      if (level !== 'full' || chat?.kind !== 'private') return []
+    // 主人判定放在生成工具的闭包里：宿主给 buildTools 的 chat 是 { chatId, kind, userId, groupId }，
+    // 没有 isOwner 字段；而 execute 收到的第二个参数是 DSH 的执行信息，不是 chat。
+    // 所以「是谁在说话」只能在挂工具时定下来，execute 里用这个闭包核一次。
+    api.tool((toolCtx) => {
+      const chat = toolCtx?.chat || {}
+      if (toolCtx?.level !== 'full' || chat.kind !== 'private') return []
+      const isOwnerChat = () => {
+        try { return api.isOwner(String(chat.userId || '')) } catch { return false }
+      }
       return api.defineTool({
         name: 'app_launcher',
         description: '按主人配置的白名单启动或关闭这台电脑上的程序（微信、游戏、播放器这类）。'
@@ -230,11 +237,8 @@ export default {
           confirm: { type: 'boolean', description: 'op=stop 且主人已经明确同意关闭时才填 true' },
         },
         required: ['op'],
-        execute: async (args, ctx) => {
-          const chat = ctx?.chat || {}
-          let owner = chat.isOwner === true
-          if (!owner && chat.userId) { try { owner = api.isOwner(String(chat.userId)) } catch { owner = false } }
-          if (!owner) return { ok: false, message: denyText }
+        execute: async (args) => {
+          if (!isOwnerChat()) return { ok: false, message: denyText }
           const op = String(args.op || '').trim().toLowerCase()
           if (op === 'list' || op === 'status' || op === 'ls') return listResult()
           if (op === 'start' || op === 'open') {
@@ -252,9 +256,11 @@ export default {
     })
 
     // ================= 注入给模型的规矩（只在私聊，开着才注入）=================
+    // 宿主的 api.rule 只收一个函数：fn(kind, cfg)，kind 是 private / social / group-owner。
+    // 传成 api.rule('private', fn) 的话，字符串会被当成一条规则原文塞进系统提示，函数反而不会被调用。
     if (typeof api.rule === 'function') {
-      api.rule('private', () => {
-        if (!settings().enabled) return ''
+      api.rule((kind) => {
+        if (kind !== 'private' || !settings().enabled) return ''
         const { entries } = parse()
         const names = entries.map((e) => e.alias)
         return [

@@ -44,7 +44,8 @@ function makeApi({ empty = false, settings = {}, hooks = {} } = {}) {
     command: (def) => { state.commands.set(def.name, def) },
     tool: (fn) => { state.tool = fn },
     defineTool: (def) => def,
-    rule: (scope, fn) => { state.rules.push({ scope, fn }) },
+    // 和宿主的 api.rule(fn) 一致：只收一个函数
+    rule: (fn) => { state.rules.push(fn) },
     log: { info: () => {}, warn: () => {}, error: () => {} },
     __appLauncherTestHooks: { exists: () => true, ...hooks },
   }
@@ -211,22 +212,22 @@ test('限速：窗口内超过上限就拒', async () => {
   } finally { cleanup() }
 })
 
-test('工具只在主人私聊挂出来，执行前再核一次', async () => {
+test('工具只在主人私聊挂出来（宿主里 level=full 就是主人私聊）', async () => {
   const { api, state, cleanup } = makeApi({ hooks: fakeRunner() })
   try {
     mod.setup(api)
-    assert.deepEqual(state.tool({ chat: { kind: 'group', isOwner: false }, level: 'full' }), [])
+    // 群里 / 白名单里的别人私聊 / 没有工具的会话，一律不给
+    assert.deepEqual(state.tool({ chat: { kind: 'group', userId: '1098' }, level: 'group-full' }), [])
+    assert.deepEqual(state.tool({ chat: strangerChat, level: 'social' }), [])
     assert.deepEqual(state.tool({ chat: ownerChat, level: 'chat' }), [])
+
     const tool = state.tool({ chat: ownerChat, level: 'full' })
     assert.equal(tool.name, 'app_launcher')
     assert.deepEqual(tool.required, ['op'])
-
-    const deny = await tool.execute({ op: 'list' }, { chat: strangerChat })
-    assert.equal(deny.ok, false)
-    assert.match(deny.message, /只认主人/)
-
-    assert.match((await tool.execute({ op: 'reboot' }, { chat: ownerChat })).message, /不认识的 op/)
-    assert.match((await tool.execute({ op: 'start' }, { chat: ownerChat })).message, /要开哪个程序/)
+    assert.match((await tool.execute({ op: 'reboot' }, {})).message, /不认识的 op/)
+    assert.match((await tool.execute({ op: 'start' }, {})).message, /要开哪个程序/)
+    // execute 的第二个参数是 DSH 的执行信息，不是 chat：身份只认挂工具时那个闭包
+    assert.equal((await tool.execute({ op: 'list' }, { chat: strangerChat })).ok, true)
   } finally { cleanup() }
 })
 
@@ -264,14 +265,18 @@ test('工具用别人点开的确认码会被挡回来', async () => {
   } finally { cleanup() }
 })
 
-test('注入给模型的规矩里带白名单别名，且说明要先确认', () => {
+test('注入给模型的规矩只给主人私聊，且带白名单别名', () => {
   const { api, state, cleanup } = makeApi({ hooks: fakeRunner() })
   try {
     mod.setup(api)
+    // 宿主的 api.rule 只收一个 fn(kind, cfg)：注册时就该是一个函数，不是 (kind, fn) 两参
     assert.equal(state.rules.length, 1)
-    assert.equal(state.rules[0].scope, 'private')
-    assert.match(state.rules[0].fn(), /测试/)
-    assert.match(state.rules[0].fn(), /confirm=true/)
+    assert.equal(typeof state.rules[0], 'function')
+    const rule = state.rules[0]
+    assert.match(rule('private'), /测试/)
+    assert.match(rule('private'), /confirm=true/)
+    assert.equal(rule('social'), '')
+    assert.equal(rule('group-owner'), '')
   } finally { cleanup() }
 })
 
@@ -279,6 +284,6 @@ test('总开关关着时不往私聊里注入规矩', () => {
   const { api, state, cleanup } = makeApi({ settings: { enabled: false }, hooks: fakeRunner() })
   try {
     mod.setup(api)
-    assert.equal(state.rules[0].fn(), '')
+    assert.equal(state.rules[0]('private'), '')
   } finally { cleanup() }
 })
