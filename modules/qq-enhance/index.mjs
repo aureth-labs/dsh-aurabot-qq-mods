@@ -27,6 +27,14 @@ const clip = (s, n) => { const t = String(s || ''); return t.length > n ? t.slic
  */
 const MAX_IMAGES_PER_MESSAGE = 20
 
+/** 数一份 prompt content 里已经有多少张图（含 text/at 等非图段）。 */
+const countImages = (content) => {
+  if (!Array.isArray(content)) return 0
+  let n = 0
+  for (const part of content) if (part && part.type === 'image') n++
+  return n
+}
+
 /** 从 QQ 原始事件里取出视频段（msg.raw 是完整 OneBot 事件）。 */
 function videoSegsOf(raw) {
   const segs = raw?.message
@@ -44,7 +52,7 @@ function forwardSegsOf(raw) {
 export default {
   id: 'qq-enhance',
   name: 'QQ 增强',
-  version: '1.0.1',
+  version: '1.0.2',
   api: 1,
   description: '视频理解（接上游 video-understand）、合并转发捞图、群昵称提示、翻唱队列查询。原来靠改框架源码，现在独立成模块，插件升级不丢。',
 
@@ -209,10 +217,19 @@ export default {
         if (s().forwardImagesEnabled) {
           const fwds = forwardSegsOf(raw)
           if (fwds.length) {
-            const maxN = Math.min(MAX_IMAGES_PER_MESSAGE, Math.max(1, Number(s().forwardMaxImages) || 8))
-            void runForwardJob(chatId, fwds, maxN).catch((error) => {
-              log.warn('QQ增强：转发取图异常：', error?.message || error)
-            })
+            // 额度 = min(面板设置, 单条上限) − 这条消息自己已经带的图。
+            // 不能只按「转发里最多捞几张」算：她这条消息本身可能已经有图（配图/表情），
+            // 两边加起来超 20 就会被 DSH 整批拒绝，一张都看不到。
+            const own = countImages(msg.images || [])
+            const room = MAX_IMAGES_PER_MESSAGE - own
+            const maxN = Math.min(room, Math.max(1, Number(s().forwardMaxImages) || 8))
+            if (maxN <= 0) {
+              log.info(`QQ增强：这条消息已有 ${own} 张图，没有余量再捞转发图（上限 ${MAX_IMAGES_PER_MESSAGE}）`)
+            } else {
+              void runForwardJob(chatId, fwds, maxN).catch((error) => {
+                log.warn('QQ增强：转发取图异常：', error?.message || error)
+              })
+            }
           }
         }
       } catch (error) {
@@ -248,8 +265,20 @@ export default {
         const pf = pendingForward.get(chatId)
         if (pf && Date.now() - pf.at < 10 * 60_000 && pf.images.length) {
           pendingForward.delete(chatId)
-          next = [...next, ...pf.images]
-          extraText.push(`（上面还有 ${pf.images.length} 张图是这条合并转发里的，按原始顺序排）`)
+          // 硬截断：原消息 + 转发图加起来不超过 20，多的丢掉。
+          // DSH 超过 maxImagesPerMessage 是整批拒绝（不是截断），宁可少给她几张也不能全丢。
+          const already = countImages(next)
+          const room = Math.max(0, MAX_IMAGES_PER_MESSAGE - already)
+          const picked = pf.images.slice(0, room)
+          const dropped = pf.images.length - picked.length
+          if (picked.length) {
+            next = [...next, ...picked]
+            extraText.push(`（上面还有 ${picked.length} 张图是这条合并转发里的，按原始顺序排）`)
+          }
+          if (dropped > 0) {
+            extraText.push(`（转发里另有 ${dropped} 张图因为一次最多看 ${MAX_IMAGES_PER_MESSAGE} 张没放进来）`)
+            log.info(`QQ增强：转发图 ${pf.images.length} 张，受上限截断丢掉 ${dropped} 张`)
+          }
         } else if (pf) {
           pendingForward.delete(chatId)
         }
