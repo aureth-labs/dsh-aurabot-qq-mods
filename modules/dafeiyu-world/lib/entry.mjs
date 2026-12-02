@@ -71,6 +71,14 @@ async function askEntry(base, timeoutMs, fetchImpl) {
   return ws
 }
 
+/** 上一次问通的入口：填的地址挂了以后，下次直接先问它，免得每次重连都先等一次超时 */
+let lastGoodBase = ''
+
+/** 测试用：清掉「上次问通的入口」 */
+export function resetEntryHint() {
+  lastGoodBase = ''
+}
+
 /** 把面板里填的地址解析成真正能连的 ws(s) 地址；已经是 ws(s) 就原样返回 */
 export async function resolveEntryUrl(raw, opts = {}) {
   const fetchImpl = opts.fetch || fetch
@@ -80,13 +88,20 @@ export async function resolveEntryUrl(raw, opts = {}) {
   if (!/^https?:\/\//i.test(s)) throw new Error('地址要以 ws:// 、wss:// 或 https:// 开头')
 
   const list = entryCandidates(s)
+  if (lastGoodBase) {
+    const i = list.findIndex((x) => x.toLowerCase() === lastGoodBase.toLowerCase())
+    if (i > 0) list.unshift(list.splice(i, 1)[0])
+  }
   const errors = []
   for (const base of list) {
     try {
-      return await askEntry(base, opts.timeoutMs || TIMEOUT_MS, fetchImpl)
+      const ws = await askEntry(base, opts.timeoutMs || TIMEOUT_MS, fetchImpl)
+      lastGoodBase = base
+      return ws
     } catch (e) {
       errors.push(base + ' → ' + e.message)
-      if (typeof opts.log === 'function') opts.log('入口 ' + base + ' 不通：' + e.message)
+      // 日志只是辅助，回调自身出错不能把「换备用入口」这件事带崩
+      try { if (typeof opts.log === 'function') opts.log('入口 ' + base + ' 不通：' + e.message) } catch { /* ignore */ }
     }
   }
   throw new Error(errors.join('；'))

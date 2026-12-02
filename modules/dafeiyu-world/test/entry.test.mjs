@@ -1,8 +1,11 @@
 // 入口解析：填的地址问不通时要能落到内置备用入口上（2026-12-02 serveo 卡死子域名那次）
-import test from 'node:test'
+import test, { beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { resolveEntryUrl, entryCandidates, KNOWN_SEEDS, isSeedUrl } from '../lib/entry.mjs'
+import { resolveEntryUrl, entryCandidates, resetEntryHint, KNOWN_SEEDS, isSeedUrl } from '../lib/entry.mjs'
+
+// 每个用例都从「没记住任何入口」开始，避免用例之间互相影响
+beforeEach(() => resetEntryHint())
 
 function fakeFetch(routes) {
   const calls = []
@@ -76,7 +79,18 @@ test('填了 https 但服务端回 ok:false 时继续试下一个', async () => 
   assert.equal(await resolveEntryUrl(OLD, { fetch: fetchImpl }), 'wss://ok2')
 })
 
+test('落到备用入口以后，下次重连直接先问它（省掉一次超时）', async () => {
+  resetEntryHint()
+  await resolveEntryUrl(OLD, { fetch: fakeFetch([{ match: NEW, body: { ok: true, ws: 'wss://ok' } }]) })
+  const second = fakeFetch([{ match: NEW, body: { ok: true, ws: 'wss://ok' } }])
+  await resolveEntryUrl(OLD, { fetch: second })
+  assert.equal(second.calls.length, 1)
+  assert.equal(second.calls[0], NEW + '/api/entry')
+  resetEntryHint()
+})
+
 test('候选列表：不重复、已知入口在前、没填就只问内置的', () => {
+  resetEntryHint()
   assert.deepEqual(entryCandidates(NEW), [NEW, OLD])
   assert.deepEqual(entryCandidates(OLD), [OLD, NEW])
   assert.deepEqual(entryCandidates(''), KNOWN_SEEDS)
