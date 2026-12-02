@@ -53,7 +53,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)))
 export default {
   id: 'dafeiyu-world',
   name: '大肥鱼开放世界',
-  version: '1.2.3',
+  version: '1.2.4',
   api: 1,
   description: '让她以本人身份住进「大肥鱼开放世界」：镇里能住（广场、水井、长椅、路灯、公共花圃、8 块空地盖房、杂货铺），镇外能采（森林/采石场/草甸/麦田/湖边）；自主走动、说话、牵手、采集、盖房、烤鱼、种地、买卖，主人只能旁观和发建议。',
   navGroup: 'market',
