@@ -58,7 +58,7 @@ test('论坛启用时注册论坛工具与资讯工具', () => {
   assert.equal(tools.length, 1)
   const list = tools[0]({ chat: { kind: 'group' }, sessionId: 's' })
   const names = list.map((t) => t.name).sort()
-  assert.deepEqual(names, ['forum_post', 'forum_related', 'forum_search', 'news_search'])
+  assert.deepEqual(names, ['forum_post', 'forum_related', 'forum_search', 'news_search', 'web_search'])
   const search = list.find((t) => t.name === 'forum_search')
   assert.deepEqual(search.required, ['query'])
   const post = list.find((t) => t.name === 'forum_post')

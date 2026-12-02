@@ -75,7 +75,7 @@ export function isTaskText(text) {
   if (!t) return false
   // 纯打招呼/寒暄/表情，不算任务
   if (/^(在吗|在不在|你好|您好|早|早安|晚安|哈哈|哈哈哈|嘿嘿|可爱|吃了吗|干嘛呢|在干嘛|么么|贴贴|抱抱)[呀啊哦呢吧了吗]*[？?！!。~～]*$/.test(t)) return false
-  if (/(分析|总结|梳理|详细|展开|对比|评价|怎么看|为什么|什么意思|解释|查一下|查查|搜一下|搜搜|找一下|找找|有没有|帮我找|列一下|说说|讲讲|有什么新消息|最新消息|最近.*(新闻|消息|资讯))/.test(t)) return true
+  if (/(分析|总结|梳理|详细|展开|对比|评价|怎么看|为什么|什么意思|解释|查一下|查查|搜一下|搜搜|找一下|找找|找点|帮我找|有没有|列一下|说说|讲讲|有什么新消息|最新消息|最近.*(新闻|消息|资讯)|攻略|教程|怎么弄|怎么用|哪里买|官网|价格|免费|白嫖)/.test(t)) return true
   if (/(早报|晚报|论坛速报|简报|速报)/.test(t) && /(第|条|上面|刚才|你发|那个)/.test(t)) return true
   if (/https?:\/\//.test(t)) return true
   return false
@@ -225,7 +225,7 @@ function uniq(list) {
 export default {
   id: 'ai-brief',
   name: 'AI 新闻推送',
-  version: '2.4.0',
+  version: '2.4.1',
   api: 1,
   description: '每天早晚 AI 简报（Bing 新闻 + 知乎热榜 + 热榜）+ 中午论坛速报（腾讯频道校园论坛热帖），带链接和她的一句吐槽',
   panel: 'panel.js',
@@ -617,6 +617,43 @@ export default {
         return { ok: true, message: rows.join('\n') }
       } finally { await s.close() }
     }
+    /** 网页搜索：攻略/教程/官网/价格这类需要上网查的内容（搜狗优先，360 兜底） */
+    async function webSearch(keyword) {
+      const q = String(keyword || '').trim()
+      if (!q) return { ok: false, message: '关键词是空的' }
+      const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36'
+      const clean = (s) => String(s || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#\d+;/g, '').replace(/\s+/g, ' ').trim()
+      const parseH3 = (html, base) => {
+        const out = []
+        for (const m of html.matchAll(/<h3[^>]*>([\s\S]*?)<\/h3>/g)) {
+          const a = m[1].match(/<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/)
+          if (!a) continue
+          const title = clean(a[2])
+          if (!title) continue
+          let url = a[1].replace(/&amp;/g, '&')
+          if (url.startsWith('/')) url = base + url
+          if (!/^https?:/i.test(url)) continue
+          out.push({ title, url })
+          if (out.length >= 6) break
+        }
+        return out
+      }
+      const engines = [
+        ['搜狗', 'https://www.sogou.com/web?query=', 'https://www.sogou.com'],
+        ['360', 'https://www.so.com/s?q=', 'https://www.so.com'],
+      ]
+      for (const [name, prefix, base] of engines) {
+        try {
+          const r = await fetch(prefix + encodeURIComponent(q), { headers: { 'user-agent': ua, 'accept-language': 'zh-CN,zh;q=0.9' }, signal: AbortSignal.timeout(15000) })
+          const out = parseH3(await r.text(), base)
+          if (out.length) {
+            const rows = out.map((x, i) => `${i + 1}. ${x.title}\n   ${x.url}`)
+            return { ok: true, message: `网页搜索「${q}」（${name}）：\n` + rows.join('\n') }
+          }
+        } catch (e) { api.log?.debug?.(name + '搜索失败：' + (e?.message || e)) }
+      }
+      return { ok: true, message: `没搜到「${q}」的网页结果，换个关键词试试` }
+    }
     /** 按关键词搜最新资讯（热榜 + 知乎热榜） */
     async function newsSearch(keyword) {
       const q = String(keyword || '').trim()
@@ -968,6 +1005,10 @@ export default {
       const q = api.core?.http?.query?.(req) || {}
       return postDetail(String(q.url || ''))
     })
+    api.route('/web/search', async (req) => {
+      const q = api.core?.http?.query?.(req) || {}
+      return webSearch(String(q.q || ''))
+    })
     api.route('/news/search', async (req) => {
       const q = api.core?.http?.query?.(req) || {}
       return newsSearch(String(q.q || ''))
@@ -1074,7 +1115,7 @@ export default {
         const d = digestBlock()
         const block = {
           type: 'text',
-          text: `【这轮可能是任务模式】\n${d ? '你今天发过的简报：\n' + d + '\n' : ''}可用工具：forum_post（读帖子正文/评论/图片）、forum_search（搜帖子）、news_search（搜最新资讯）、forum_related（找相关帖）。\n要求：先查再答；分 2~4 条发，每条 3~4 句，总长不超过 300 字；没查到就说没查到，不要编。`,
+          text: `【这轮可能是任务模式】\n${d ? '你今天发过的简报：\n' + d + '\n' : ''}可用工具：forum_post（读帖子正文/评论/图片）、forum_search（只搜校园论坛）、news_search（搜最新热点）、web_search（上网搜攻略/教程/官网/价格）、forum_related（找相关帖）。\n选择：攻略/教程/怎么弄/官网/价格 → web_search；论坛里的帖子 → forum_search；最新热点 → news_search；具体帖子 → forum_post。\n要求：先查再答；分 2~4 条发，每条 3~4 句，总长不超过 300 字；没查到就说没查到，不要编。`,
         }
         return [block, ...content]
       } catch (e) { return }
@@ -1087,7 +1128,7 @@ export default {
         tools.push(
           api.defineTool({
             name: 'forum_search',
-            description: '在校园论坛里按关键词翻帖子，标题和正文都会搜。群友让你找论坛里的某条消息、某个话题时用，返回匹配的帖子和链接。',
+            description: '在校园论坛里按关键词翻帖子（只搜学校论坛，不搜互联网）。群友让你找论坛里的某条消息、某个话题时用，返回匹配的帖子和链接。',
             properties: {
               query: { type: 'string', description: '要搜的关键词，比如 食堂、选课、二手' },
               limit: { type: 'integer', description: '最多返回几条，默认 5' },
@@ -1128,6 +1169,16 @@ export default {
           required: ['keyword'],
           slow: '正在查最新资讯…',
           execute: async ({ keyword }) => newsSearch(keyword),
+        }),
+        api.defineTool({
+          name: 'web_search',
+          description: '上网搜网页：攻略、教程、怎么弄、官网、价格、活动、免费/白嫖方法这类需要上网查的内容用这个，不要用论坛搜索。返回标题和链接。',
+          properties: {
+            keyword: { type: 'string', description: '要搜的关键词，比如 白嫖 GPT 会员 攻略' },
+          },
+          required: ['keyword'],
+          slow: '正在上网搜…',
+          execute: async ({ keyword }) => webSearch(keyword),
         }),
       )
       return tools
