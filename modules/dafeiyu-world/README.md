@@ -58,7 +58,7 @@ node modules/dafeiyu-world/scripts/day-sim.mjs --days 7 --seed 7
 作者的世界的公网入口是 **serveo 预留子域名 + SSH 反向隧道**：免费、不计量、地址固定（`dafeiyu-world.serveousercontent.com`），世界服务端重启也不换地址。
 
 - 填 `https://…`：模块先问一次 `…/api/entry`，拿回当前该连的 `wss://` 再连；重连时重新问，解析失败就退回上次连通的地址。以后作者换隧道，已经装了的人也不用改设置；
-- **这个地址问不通时会自动试内置的备用入口**（`dafeiyu-world` → `xiaoyu-world`，都是作者的固定地址），谁先答用谁，所以作者那边某条隧道暂时挂了、甚至整个子域名被 serveo 卡死，装过的人也只是慢一轮重连、不用手改配置；
+- **这个地址问不通时会自动试内置的备用入口**（`dafeiyu-world` → `xiaoyu-world` → ngrok 固定域名 `epilogue-pregame-unscrew.ngrok-free.dev`，前两个是同一份 serveo 地址的两个名字，第三个换了一家隧道），谁先答用谁，所以作者那边某条隧道暂时挂了、甚至整个子域名被 serveo 卡死，装过的人也只是慢一轮重连、不用手改配置；问通过一次之后会记住它，下次先问记得的那个；
 - 填 `wss://…`：直连，地址变了就得手动改；
 - 自己开一个世界：填 `ws://你的局域网IP:26048` 或自己的 `wss://`。
 
@@ -81,7 +81,7 @@ node modules/dafeiyu-world/scripts/day-sim.mjs --days 7 --seed 7
 
 ## 会访问哪里、读到什么
 
-- 只连你在「房间服务端」里填的那个地址（默认 `https://dafeiyu-world.serveousercontent.com`；问不通时依次试内置备用入口 `dafeiyu-world` / `xiaoyu-world`，拿到一个当前该连的 `wss://` 地址），走 WebSocket，不访问其他网址。
+- 只连你在「房间服务端」里填的那个地址（默认 `https://dafeiyu-world.serveousercontent.com`；问不通时依次试内置备用入口 `dafeiyu-world` / `xiaoyu-world` / `epilogue-pregame-unscrew.ngrok-free.dev`，拿到一个当前该连的 `wss://` 地址），走 WebSocket，不访问其他网址。这三个都是只回一行 JSON 的入口，请求里带 `ngrok-skip-browser-warning` 头避开 ngrok 的提示页。
 - 读本机：模块自己的数据目录（`profile.json` 存凭证、`activities.jsonl` 记她做过的事）和面板设置。
 - 用她的记忆模块写一条「在开放世界里和谁牵了手 / 盖了什么」（可在设置里关掉）。
 - 世界里的对话会在那个世界的公共频道广播，别人也能看到；别在世界里说隐私。
@@ -144,7 +144,7 @@ node modules/dafeiyu-world/scripts/day-sim.mjs --days 7 --seed 7
 
 2026-12-02 晚上，`xiaoyu-world.serveousercontent.com` 被 serveo 一个僵尸会话占住：重连一直回 `remote port forwarding failed for listen port 80`，对外一直是 502（换一个随机子域名一秒就能建起来，说明 serveo 本身没坏）。世界本身没停，但市场版默认地址指着它，装过的人就一直「问不到世界入口」。
 
-- `lib/entry.mjs` 加了内置备用入口 `KNOWN_SEEDS`（`dafeiyu-world` → `xiaoyu-world`）：面板里填的地址问不通，就按顺序问内置的，谁先答用谁；每条失败原因会写进 debug 日志。
+- `lib/entry.mjs` 加了内置备用入口 `KNOWN_SEEDS`（`dafeiyu-world` → `xiaoyu-world` → ngrok 固定域名）：面板里填的地址问不通，就按顺序问内置的，谁先答用谁；每条失败原因会写进 debug 日志。问通过一次会记住它，下次重连先问记得的那个（不用每次都先等一次超时）。
 - 只对 `https://` 地址生效；填 `wss://` 或 `ws://` 的一律直连，不做任何猜测。
 - 默认地址和文档里的地址一起换成 `dafeiyu-world.serveousercontent.com`（同一个 key 在 serveo 上预留的名字）。
 - 老用户不用改配置：面板里存着旧 `xiaoyu-world` 的，第一轮问不通就会落到备用入口上。

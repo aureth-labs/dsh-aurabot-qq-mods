@@ -16,10 +16,12 @@
 
 const TIMEOUT_MS = 8000
 
-/** 作者长期开着的固定入口，按顺序试。都是 serveo 预留子域名。 */
+/** 作者长期开着的固定入口，按顺序试。前两个是 serveo 预留子域名，最后一个是 ngrok 固定域名
+ *  （它后面是入口服务，同样只回一行 JSON；换一家隧道，serveo 整个不能用时还能进）。 */
 export const KNOWN_SEEDS = [
   'https://dafeiyu-world.serveousercontent.com',
   'https://xiaoyu-world.serveousercontent.com',
+  'https://epilogue-pregame-unscrew.ngrok-free.dev',
 ]
 
 /** 是不是「先去问一下」的类型 */

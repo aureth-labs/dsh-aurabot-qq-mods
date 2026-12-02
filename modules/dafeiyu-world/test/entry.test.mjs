@@ -22,6 +22,7 @@ function fakeFetch(routes) {
 
 const OLD = 'https://xiaoyu-world.serveousercontent.com'
 const NEW = 'https://dafeiyu-world.serveousercontent.com'
+const NGROK = 'https://epilogue-pregame-unscrew.ngrok-free.dev'
 
 test('ws 地址原样返回，不去问入口', async () => {
   const fetchImpl = fakeFetch([])
@@ -91,8 +92,8 @@ test('落到备用入口以后，下次重连直接先问它（省掉一次超�
 
 test('候选列表：不重复、已知入口在前、没填就只问内置的', () => {
   resetEntryHint()
-  assert.deepEqual(entryCandidates(NEW), [NEW, OLD])
-  assert.deepEqual(entryCandidates(OLD), [OLD, NEW])
+  assert.deepEqual(entryCandidates(NEW), [NEW, OLD, NGROK])
+  assert.deepEqual(entryCandidates(OLD), [OLD, NEW, NGROK])
   assert.deepEqual(entryCandidates(''), KNOWN_SEEDS)
   assert.deepEqual(entryCandidates('wss://a.b/c'), ['wss://a.b/c'])
   assert.equal(isSeedUrl(NEW), true)
