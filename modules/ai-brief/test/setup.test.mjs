@@ -1,7 +1,7 @@
 // 注册与路由单测：用假的 api 对象，不联网、不发消息。
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import def from '../index.mjs'
@@ -72,4 +72,13 @@ test('消息钩子只接管口令，不拦普通聊天', async () => {
   assert.equal(await hook({ chatId: 'group:10001', userId: '2', text: '早报' }), true)
   assert.equal(await hook({ chatId: 'group:10001', userId: '2', text: '来份晚报' }), true)
   assert.equal(await hook({ chatId: 'group:10001', userId: '2', text: '论坛速报' }), true)
+})
+
+test('每轮注入简报摘要（闲聊也注入）', async () => {
+  const day = new Date().toISOString().slice(0, 10)
+  writeFileSync(join(dataDir, 'state.json'), JSON.stringify({ days: {}, digests: { [day]: { morning: [{ i: 1, title: '测试早报', url: 'https://x.com/1' }] } } }))
+  const hook = handlers.prompt[0]
+  const out = await hook([{ type: 'text', text: '在吗' }], { chat: { chatId: 'private:1' } })
+  assert.ok(Array.isArray(out))
+  assert.match(String(out[0].text), /测试早报/)
 })

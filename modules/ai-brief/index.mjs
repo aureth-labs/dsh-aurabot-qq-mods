@@ -225,7 +225,7 @@ function uniq(list) {
 export default {
   id: 'ai-brief',
   name: 'AI 新闻推送',
-  version: '2.4.1',
+  version: '2.5.0',
   api: 1,
   description: '每天早晚 AI 简报（Bing 新闻 + 知乎热榜 + 热榜）+ 中午论坛速报（腾讯频道校园论坛热帖），带链接和她的一句吐槽',
   panel: 'panel.js',
@@ -716,6 +716,19 @@ export default {
       }
       return rows.join('\n')
     }
+    /** 只要标题的摘要版：每轮都注入，省 token，聊天时也能用上。 */
+    function digestSummary() {
+      const st = load()
+      const d = st.digests && st.digests[dayKey(new Date())]
+      if (!d) return ''
+      const name = { morning: '早报', evening: '晚报', forum: '论坛速报' }
+      const rows = []
+      for (const k of ['morning', 'forum', 'evening']) {
+        if (!d[k] || !d[k].length) continue
+        rows.push(name[k] + '：' + d[k].map((x) => `${x.i}. ${x.title}`).join('；'))
+      }
+      return rows.join('\n')
+    }
 
     async function composeForum(details) {
       const c = cfg()
@@ -1102,25 +1115,48 @@ export default {
       if (isTaskText(msg.text)) pendingTask.set(key, Date.now())
       return undefined
     })
-    // 任务模式提示：用户追问简报/带链接/要分析时，把「她今天发过什么」和工具要求注入这一轮
+    // 每轮都注入「她今天发过的简报（摘要）」；任务型追问再补链接和输出要求
     api.on('prompt', async (content, info) => {
       if (!Array.isArray(content)) return
       try {
         const chatId = String(info?.chat?.chatId || '')
         const recent = pendingTask.get(chatId) && Date.now() - pendingTask.get(chatId) < 3 * 60_000
+        if (recent) pendingTask.delete(chatId)
         const texts = content.filter((b) => b && b.type === 'text').map((b) => String(b.text || '')).join('\n')
         const tasky = Boolean(recent) || /https?:\/\//.test(texts)
-        if (!tasky) return
-        pendingTask.delete(chatId)
-        const d = digestBlock()
-        const block = {
-          type: 'text',
-          text: `【这轮可能是任务模式】\n${d ? '你今天发过的简报：\n' + d + '\n' : ''}可用工具：forum_post（读帖子正文/评论/图片）、forum_search（只搜校园论坛）、news_search（搜最新热点）、web_search（上网搜攻略/教程/官网/价格）、forum_related（找相关帖）。\n选择：攻略/教程/怎么弄/官网/价格 → web_search；论坛里的帖子 → forum_search；最新热点 → news_search；具体帖子 → forum_post。\n要求：先查再答；分 2~4 条发，每条 3~4 句，总长不超过 300 字；没查到就说没查到，不要编。`,
+        const parts = []
+        const summary = digestSummary()
+        if (summary) parts.push('你今天发过的简报（摘要，聊天里可能用得上）：\n' + summary)
+        if (tasky) {
+          const full = digestBlock()
+          if (full) parts.push('简报条目和链接：\n' + full)
+          parts.push('【这轮可以展开说】需要的话先用工具查：web_search（网页/攻略/教程/官网/价格）、news_search（最新热点）、forum_post（读帖子正文/评论/图片）、forum_search（只搜校园论坛）、forum_related（找相关帖）。再分 2~4 条回答，每条 3~4 句，总长不超过 300 字；先结论后依据，没查到就说没查到。')
         }
-        return [block, ...content]
+        if (!parts.length) return
+        return [{ type: 'text', text: parts.join('\n\n') }, ...content]
       } catch (e) { return }
     })
     api.every(30_000, tick, 'AI 早报晚报')
+    // 联网预算与缓存：同一聊天 10 分钟最多 3 次 web_search；同关键词 30 分钟复用
+    const webBudget = new Map()
+    const webCache = new Map()
+    function webAllowed(chatId) {
+      const now = Date.now()
+      const arr = (webBudget.get(chatId) || []).filter((t) => now - t < 10 * 60_000)
+      if (arr.length >= 3) return false
+      arr.push(now)
+      webBudget.set(chatId, arr)
+      return true
+    }
+    function cacheGet(cache, key) {
+      const hit = cache.get(key)
+      if (hit && Date.now() - hit.at < 30 * 60_000) return hit.value
+      return null
+    }
+    function cacheSet(cache, key, value) {
+      cache.set(key, { at: Date.now(), value })
+      if (cache.size > 200) cache.delete(cache.keys().next().value)
+    }
     // 给她一个「翻论坛找帖子」的工具，群友让她找东西时用
     api.tool(() => {
       const tools = []
@@ -1162,23 +1198,38 @@ export default {
       tools.push(
         api.defineTool({
           name: 'news_search',
-          description: '按关键词搜最近的热点资讯（全网热榜 + 知乎热榜），返回标题、来源和链接。群友问「最近 AI 有什么新消息」这类问题时用。',
+          description: '按关键词搜最近的热点资讯（全网热榜 + 知乎热榜），返回标题、来源和链接。群友问最新消息、而你确实需要确认时用；寒暄和闲聊不要用。',
           properties: {
             keyword: { type: 'string', description: '关键词，比如 AI、Claude、特斯拉' },
           },
           required: ['keyword'],
           slow: '正在查最新资讯…',
-          execute: async ({ keyword }) => newsSearch(keyword),
+          execute: async ({ keyword }) => {
+            const key = 'news:' + String(keyword || '').trim().toLowerCase()
+            const hit = cacheGet(webCache, key)
+            if (hit) return hit
+            const r = await newsSearch(keyword)
+            if (r?.ok) cacheSet(webCache, key, r)
+            return r
+          },
         }),
         api.defineTool({
           name: 'web_search',
-          description: '上网搜网页：攻略、教程、怎么弄、官网、价格、活动、免费/白嫖方法这类需要上网查的内容用这个，不要用论坛搜索。返回标题和链接。',
+          description: '上网搜网页：攻略、教程、怎么弄、官网、价格、活动、免费方法这类需要联网确认的内容。不确定才用，寒暄不要用；返回标题和链接。',
           properties: {
             keyword: { type: 'string', description: '要搜的关键词，比如 白嫖 GPT 会员 攻略' },
           },
           required: ['keyword'],
           slow: '正在上网搜…',
-          execute: async ({ keyword }) => webSearch(keyword),
+          execute: async ({ keyword }) => {
+            const key = 'web:' + String(keyword || '').trim().toLowerCase()
+            const hit = cacheGet(webCache, key)
+            if (hit) return hit
+            if (!webAllowed(chatId)) return { ok: false, message: '这 10 分钟上网查得有点多，先聊会儿，等下再查' }
+            const r = await webSearch(keyword)
+            if (r?.ok) cacheSet(webCache, key, r)
+            return r
+          },
         }),
       )
       return tools
