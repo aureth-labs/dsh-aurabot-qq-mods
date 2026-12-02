@@ -1,0 +1,26 @@
+{
+  "api": 1,
+  "tags": [
+    "新闻",
+    "早报",
+    "晚报",
+    "论坛",
+    "AI资讯"
+  ],
+  "author": "chienchen-png",
+  "description": "早报/午报/晚报 + 论坛读帖（正文/评论/图片）+ 搜帖/相关帖 + 资讯检索；会判断任务模式，追问能分析",
+  "requires": [],
+  "version": "2.4.0",
+  "category": "tool",
+  "license": "MIT",
+  "name": "AI 新闻推送",
+  "id": "ai-brief",
+  "capabilities": [
+    "network",
+    "filesystem",
+    "process",
+    "plugin-config",
+    "plugin-internals"
+  ],
+  "minPluginVersion": "1.2.0"
+}
