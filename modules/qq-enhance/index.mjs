@@ -16,6 +16,17 @@
 
 const clip = (s, n) => { const t = String(s || ''); return t.length > n ? t.slice(0, n) + '…' : t }
 
+/**
+ * 硬上限：一条消息最多带几张图。
+ *
+ * DSH 本体有 maxImagesPerMessage 限制（默认 20），**超过是整批拒绝、不是截断** ——
+ * 一旦超了，模型这轮连一张图都看不到，只会收到「Image batch exceeds the configured
+ * image-count limit.」然后降级成纯文字。
+ *
+ * 所以不管面板里填多少，这里都卡死在 20，防止用户把「转发最多捞几张图」调到 >20 反而让整批图全丢。
+ */
+const MAX_IMAGES_PER_MESSAGE = 20
+
 /** 从 QQ 原始事件里取出视频段（msg.raw 是完整 OneBot 事件）。 */
 function videoSegsOf(raw) {
   const segs = raw?.message
@@ -33,7 +44,7 @@ function forwardSegsOf(raw) {
 export default {
   id: 'qq-enhance',
   name: 'QQ 增强',
-  version: '1.0.0',
+  version: '1.0.1',
   api: 1,
   description: '视频理解（接上游 video-understand）、合并转发捞图、群昵称提示、翻唱队列查询。原来靠改框架源码，现在独立成模块，插件升级不丢。',
 
@@ -48,7 +59,7 @@ export default {
 
     // —— 合并转发 ——
     forwardImagesEnabled: true,
-    forwardMaxImages: 8,         // 一条转发最多捞几张图
+    forwardMaxImages: 8,         // 一条转发最多捞几张图（硬上限 20，见 MAX_IMAGES_PER_MESSAGE）
 
     // —— 群昵称提示 ——
     nickHintEnabled: true,
@@ -66,7 +77,7 @@ export default {
     { key: 'videoSaveFrames', label: '保存抽出的帧', type: 'switch', hint: '调试用：把抽出来的画面存到本地，方便看抽得对不对' },
 
     { key: 'forwardImagesEnabled', label: '合并转发捞图', type: 'switch', hint: '群友发合并转发时，把里面的图片也交给她看（上游默认只给一段文字占位符）' },
-    { key: 'forwardMaxImages', label: '转发最多捞几张图', type: 'number', min: 1, max: 50 },
+    { key: 'forwardMaxImages', label: '转发最多捞几张图', type: 'number', min: 1, max: MAX_IMAGES_PER_MESSAGE, hint: `上限 ${MAX_IMAGES_PER_MESSAGE} 张：DSH 单条消息的图片数上限就是 20，超过会被整批拒绝（模型这轮一张都看不到），所以这里硬卡死不敢放开` },
 
     { key: 'nickHintEnabled', label: '群昵称提示', type: 'switch', hint: '提醒她「」里的是群昵称不是事件（有些人昵称本身就是一句话，容易被当成系统通知）' },
 
@@ -198,7 +209,7 @@ export default {
         if (s().forwardImagesEnabled) {
           const fwds = forwardSegsOf(raw)
           if (fwds.length) {
-            const maxN = Math.max(1, Number(s().forwardMaxImages) || 8)
+            const maxN = Math.min(MAX_IMAGES_PER_MESSAGE, Math.max(1, Number(s().forwardMaxImages) || 8))
             void runForwardJob(chatId, fwds, maxN).catch((error) => {
               log.warn('QQ增强：转发取图异常：', error?.message || error)
             })

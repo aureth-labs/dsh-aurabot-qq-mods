@@ -1,7 +1,7 @@
 {
   "id": "qq-enhance",
   "name": "QQ 增强",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "把原来靠改框架源码实现的四件事做成独立模块：视频理解（接上游 video-understand）、合并转发捞图、群昵称提示、翻唱队列查询。带开关，插件升级不丢。",
   "category": "tool",
   "tags": ["视频理解", "转发", "昵称", "翻唱", "补丁替代"],
