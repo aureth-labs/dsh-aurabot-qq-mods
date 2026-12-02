@@ -225,7 +225,7 @@ function uniq(list) {
 export default {
   id: 'ai-brief',
   name: 'AI 新闻推送',
-  version: '2.5.0',
+  version: '2.5.1',
   api: 1,
   description: '每天早晚 AI 简报（Bing 新闻 + 知乎热榜 + 热榜）+ 中午论坛速报（腾讯频道校园论坛热帖），带链接和她的一句吐槽',
   panel: 'panel.js',
@@ -1119,16 +1119,23 @@ export default {
     api.on('prompt', async (content, info) => {
       if (!Array.isArray(content)) return
       try {
-        const chatId = String(info?.chat?.chatId || '')
+        const chat = info?.chat || {}
+        const chatId = String(chat.chatId || '')
+        const groupKey = String(chat.groupId || chatId.replace(/^group:/, ''))
+        const briefGroups = (api.config()?.allow?.groups || []).map(String)
+        const inBriefGroup = (String(chat.kind || '') === 'group' || chatId.startsWith('group:')) && briefGroups.includes(groupKey)
         const recent = pendingTask.get(chatId) && Date.now() - pendingTask.get(chatId) < 3 * 60_000
         if (recent) pendingTask.delete(chatId)
         const texts = content.filter((b) => b && b.type === 'text').map((b) => String(b.text || '')).join('\n')
         const tasky = Boolean(recent) || /https?:\/\//.test(texts)
         const parts = []
-        const summary = digestSummary()
-        if (summary) parts.push('你今天发过的简报（摘要，聊天里可能用得上）：\n' + summary)
+        // 简报摘要只在「她发简报的那个群」里注入；私聊和后台任务不注入
+        if (inBriefGroup) {
+          const summary = digestSummary()
+          if (summary) parts.push('你今天发过的简报（摘要，聊天里可能用得上）：\n' + summary)
+        }
         if (tasky) {
-          const full = digestBlock()
+          const full = inBriefGroup ? digestBlock() : ''
           if (full) parts.push('简报条目和链接：\n' + full)
           parts.push('【这轮可以展开说】需要的话先用工具查：web_search（网页/攻略/教程/官网/价格）、news_search（最新热点）、forum_post（读帖子正文/评论/图片）、forum_search（只搜校园论坛）、forum_related（找相关帖）。再分 2~4 条回答，每条 3~4 句，总长不超过 300 字；先结论后依据，没查到就说没查到。')
         }

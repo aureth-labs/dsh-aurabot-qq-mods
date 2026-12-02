@@ -74,11 +74,13 @@ test('消息钩子只接管口令，不拦普通聊天', async () => {
   assert.equal(await hook({ chatId: 'group:10001', userId: '2', text: '论坛速报' }), true)
 })
 
-test('每轮注入简报摘要（闲聊也注入）', async () => {
+test('简报摘要只在发简报的群注入，私聊不注入', async () => {
   const day = new Date().toISOString().slice(0, 10)
   writeFileSync(join(dataDir, 'state.json'), JSON.stringify({ days: {}, digests: { [day]: { morning: [{ i: 1, title: '测试早报', url: 'https://x.com/1' }] } } }))
   const hook = handlers.prompt[0]
-  const out = await hook([{ type: 'text', text: '在吗' }], { chat: { chatId: 'private:1' } })
-  assert.ok(Array.isArray(out))
-  assert.match(String(out[0].text), /测试早报/)
+  const inGroup = await hook([{ type: 'text', text: '在吗' }], { chat: { kind: 'group', groupId: '10001', chatId: 'group:10001' } })
+  assert.ok(Array.isArray(inGroup))
+  assert.match(String(inGroup[0].text), /测试早报/)
+  const inPrivate = await hook([{ type: 'text', text: '在吗' }], { chat: { kind: 'private', chatId: 'private:2' } })
+  assert.equal(inPrivate, undefined)
 })

@@ -10,7 +10,7 @@
   "author": "chienchen-png",
   "description": "早报/午报/晚报 + 论坛读帖（正文/评论/图片）+ 搜帖/相关帖 + 资讯检索；会判断任务模式，追问能分析",
   "requires": [],
-  "version": "2.5.0",
+  "version": "2.5.1",
   "category": "tool",
   "license": "MIT",
   "name": "AI 新闻推送",
