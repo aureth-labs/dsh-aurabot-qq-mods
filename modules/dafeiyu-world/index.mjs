@@ -53,7 +53,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, Math.max(0, ms)))
 export default {
   id: 'dafeiyu-world',
   name: '大肥鱼开放世界',
-  version: '1.2.3',
+  version: '1.2.4',
   api: 1,
   description: '让她以本人身份住进「大肥鱼开放世界」：镇里能住（广场、水井、长椅、路灯、公共花圃、8 块空地盖房、杂货铺），镇外能采（森林/采石场/草甸/麦田/湖边）；自主走动、说话、牵手、采集、盖房、烤鱼、种地、买卖，主人只能旁观和发建议。',
   navGroup: 'market',
@@ -61,8 +61,8 @@ export default {
 
   defaults: {
     enabled: true,
-    // 固定地址只做「入口发现」，真正的 wss 地址每次现问，所以以后换隧道也不影响已装的人
-    wsUrl: 'https://xiaoyu-world.serveousercontent.com',
+    // 固定地址只做「入口发现」，真正的 wss 地址每次现问；填的这个不通时会自动试内置备用入口
+    wsUrl: 'https://dafeiyu-world.serveousercontent.com',
     nickname: '小鲸',
     autoPlay: true,
     thinkEverySec: 90,
@@ -74,7 +74,7 @@ export default {
 
   settings: [
     { key: 'enabled', label: '接进世界', type: 'switch', hint: '关掉就断开，她回到只在 QQ 里待着' },
-    { key: 'wsUrl', label: '房间服务端', type: 'text', placeholder: 'https://xiaoyu-world.serveousercontent.com', hint: '填 https:// 会自动问当前入口（推荐）；也可以直接填 wss:// 地址' },
+    { key: 'wsUrl', label: '房间服务端', type: 'text', placeholder: 'https://dafeiyu-world.serveousercontent.com', hint: '填 https:// 会自动问当前入口（推荐）；这个不通会自己换内置备用入口，不用手改' },
     { key: 'nickname', label: '她的名字', type: 'text', hint: '第一次上线时用这个名字建档；之后改名会同步到世界里' },
     { key: 'autoPlay', label: '自己玩', type: 'switch', hint: '关掉就只有主人开口时她才动' },
     { key: 'thinkEverySec', label: '多久想一次（秒）', type: 'number', min: 20, max: 600, step: 5, hint: '越短越烧 token，90 秒比较合适' },
@@ -144,7 +144,7 @@ export default {
       state.key = key;
       state.link = new WorldLink({
         url: s.wsUrl,
-        resolveUrl: () => resolveEntryUrl(s.wsUrl),
+        resolveUrl: () => resolveEntryUrl(s.wsUrl, { log: (m) => api.log.debug(m) }),
         profileId: cred.profileId || '',
         token: cred.token || '',
         nickname: s.nickname || '',
