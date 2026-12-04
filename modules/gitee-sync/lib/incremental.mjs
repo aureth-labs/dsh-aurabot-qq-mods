@@ -22,9 +22,61 @@ const CHUNK_SIZE = 2 * 1024 * 1024
 const MAX_RESTORE = 1500 * 1024 * 1024
 const INDEX = 'snapshots/index.json'
 const SNAP_RE = /^snap-\d{8}-\d{6}(?:-\d+)?$/
+const MODES = ['slim', 'full', 'config', 'memory']
+const MODE_LABEL = { slim: '模块+记忆', full: '全量', config: '仅配置/模块', memory: '仅记忆' }
 const CACHE_RE = /(^|\/)(browser|edge-profile|Cache|Code Cache|GPUCache|ShaderCache|GrShaderCache|Crashpad|component_crx_cache|ProvenanceData|EdgeOnDeviceSpeechModel)(\/|$)/i
 /** 不管宿主有没有打瘦身补丁，分块前都强制跳过浏览器资料。 */
 const SNAPSHOT_SKIP = /^data\/(?:xhs|douyin)\/edge-profile\//
+/** 规范化后的路径一律用 `/` 分隔，所以这里的斜杠不能再转义（写成 `\/` 会永远匹配不上）。 */
+const APP_BUILD_RE = /\/app\/(?:node_modules|dist)\//
+
+/**
+ * 范围为主的白名单：**只**收这些，其余一律不进包。
+ * 主人要的是「只打包模块跟对话记忆」——白名单比黑名单安全，新增目录不会偷偷变胖。
+ */
+const KEEP_DATA_RE = new RegExp([
+  '^data/config\\.json$',
+  '^data/(?:personas|persona-data|persona-look)/',            // 人格定义与人设
+  '^data/modules/',                                            // 模块代码
+  '^data/modules-data/',                                       // 模块状态（下面再过一遍缓存）
+  '^data/(?:memory\\.sqlite(?:-wal)?|memories\\.json|memory-json-fallback\\.json)$',
+  '^data/(?:sessions|mood|recall-log|diary|stats)\\.json$',
+  '^data/chatlog/',
+  '^data/(?:purpose|autotelic)/',
+].join('|'))
+/** 聊天流水超过这个大小就不进包：它一天一个 jsonl，几年下来比记忆库大得多。 */
+const CHATLOG_MAX = 60 * 1024 * 1024
+/**
+ * 通用黑名单：在 `full` 恢复模式里当兜底。
+ * 原来这条正则里的斜杠写成了 `\/`，在字符串里等于 `/`，但本文件里它是**正则字面量**，
+ * `\/` 其实是合法转义——所以问题不在转义，而在于它只覆盖 browser/edge-profile 这类目录名，
+ * 漏掉了整棵媒体目录。补上媒体目录，别让 1GB 的浏览器资料跟着走。
+ */
+const MEDIA_DIR_RE = /(^|\/)(?:xhs|douyin|stickers|bili-shots|video-out|imagegen|local|callme)(\/|$)/i
+/** 目录名与 `.aurabot-cache`（模块自己安装时留的旧缓存，看名字带点，必须单独匹配）。 */
+const NOISE_RE = /(^|\/)(?:node_modules|\.aurabot-cache)(\/|$)/i
+/**
+ * 任何层级下的浏览器 profile（`modules-data/breeze/browser/...` 是一整个 Chrome 用户目录）。
+ * 数据根级的 `xhs/edge-profile` 由 MEDIA_DIR_RE 挡住，但进到 modules-data 里面就得靠这条。
+ */
+const BROWSER_PROFILE_RE = /(^|\/)(?:browser|edge-profile|Cache|Code Cache|GPUCache|ShaderCache|GrShaderCache|Crashpad|component_crx_cache|extensions_crx_cache|ProvenanceData|EdgeOnDeviceSpeechModel)(\/|$)/i
+
+/** slim 模式下这条路径要不要收。 */
+function pickSlim(path, state) {
+  if (path === 'aurabot-backup.json') return false
+  if (/^dsh-sessions\//.test(path)) return true
+  // config.json 不论体积大小都要，后面会强制脱敏；不能因为它超过体积阈值被静默丢掉
+  if (path === 'data/config.json') return true
+  if (!KEEP_DATA_RE.test(path)) return false
+  // modules-data 里的浏览器资料、模块自渲缓存一律不进去
+  if (NOISE_RE.test(path) || CACHE_RE.test(path) || APP_BUILD_RE.test(path) || BROWSER_PROFILE_RE.test(path)) return false
+  if (path.startsWith('data/chatlog/')) {
+    const size = state.sizes.get(path) || 0
+    if (state.chatlogBytes + size > CHATLOG_MAX) return false
+    state.chatlogBytes += size
+  }
+  return true
+}
 
 const SECRET_MASK = '***AURABOT-SECRET***'
 const SECRET_FIELD_RE = /^(apiKey|token|accessToken|refreshToken|secret|secretKey|accessKey|privateKey|clientSecret|password|webuiPassword|httpToken|wsToken|fishApiKey|cookie|cookies|sessionToken|botToken|appSecret)$/i
@@ -210,33 +262,45 @@ export async function listSnapshots({ readRemoteFile, owner, repo, token }) {
   return Array.isArray(parsed.snapshots) ? parsed.snapshots.filter((s) => SNAP_RE.test(String(s.id || ''))) : []
 }
 
-function selected(path, mode) {
+/**
+ * 恢复时挑文件。
+ * slim：模块 + 记忆 + 配置（不含任何媒体和浏览器资料），日常换电脑用这个。
+ * full：整包。仍然挡住媒体和浏览器资料——它们在本机重建比搬过去快，也不该上云。
+ */
+function selected(path, mode, state = { sizes: new Map(), chatlogBytes: 0 }) {
   if (path === 'aurabot-backup.json') return false
-  if (mode === 'full') return true
+  if (mode === 'slim') return pickSlim(path, state)
   if (mode === 'memory') {
     return path === 'data/config.json' ||
       /^data\/(?:memory\.sqlite(?:-wal|-shm)?|memories\.json|memory-json-fallback\.json|sessions\.json|mood\.json|recall-log\.json|diary\.json|stats\.json|chatlog\/|persona-data\/|purpose\/|autotelic\/)/.test(path)
   }
+  if (mode === 'full') return !MEDIA_DIR_RE.test(path) && !NOISE_RE.test(path) && !BROWSER_PROFILE_RE.test(path)
   // config-modules：配置、人格定义、模块代码与模块状态；不碰记忆库和聊天流水
   if (path === 'data/config.json') return true
-  if (/^data\/(?:personas\/|persona-look\/|modules\/)/.test(path)) return true
-  if (/^data\/modules-data\//.test(path)) return !CACHE_RE.test(path) && !/\/app\/(?:node_modules|dist)\//.test(path)
+  if (/^data\/(?:personas\/|persona-look\/|modules\/)/.test(path)) return !NOISE_RE.test(path) && !BROWSER_PROFILE_RE.test(path)
+  if (/^data\/modules-data\//.test(path)) return !CACHE_RE.test(path) && !APP_BUILD_RE.test(path) && !NOISE_RE.test(path) && !BROWSER_PROFILE_RE.test(path)
   return false
 }
 
 /** 把已经读出来的文件按模式拼成一个可交给 stageReceivedBackup 的 zip。 */
-function buildFilteredZip({ files, pluginManifest, mode, currentConfigText = '', currentWorkspaceDir = '', createdAt = new Date().toISOString(), name }) {
-  if (!['full', 'config', 'memory'].includes(mode)) throw new Error('恢复模式不对')
-  const picked = files.filter((f) => selected(f.path, mode))
+function buildFilteredZip({ files, pluginManifest, mode, currentConfigText = '', currentWorkspaceDir = '', createdAt = new Date().toISOString(), name, keepManifestSessions = false }) {
+  if (!MODES.includes(mode)) throw new Error('恢复模式不对')
+  const state = { sizes: new Map(files.map((f) => [f.path, f.data.length])), chatlogBytes: 0 }
+  const picked = files.filter((f) => selected(f.path, mode, state))
+  // 从快照转出来的 zip，config.json 已经是掩码版；这里必须留着，靠下面的 unmaskConfigText 回填本机值。
+  // 以前这一步只在「本机当前 config 里含掩码」时才回填，等于永远不回填，占位符会直接落盘。
+  const fromSnapshot = mode !== 'memory' && files.some((f) => f.path === 'data/config.json' && f.data.includes(SECRET_MASK))
   if (mode === 'memory' && currentConfigText) {
     const idx = picked.findIndex((f) => f.path === 'data/config.json')
     if (idx >= 0) picked.splice(idx, 1)
     picked.unshift({ path: 'data/config.json', data: Buffer.from(currentConfigText, 'utf8'), mtime: Date.now() })
-  } else if (currentConfigText) {
+  } else if (fromSnapshot && currentConfigText) {
     const cfg = picked.find((f) => f.path === 'data/config.json')
-    if (cfg && cfg.data.includes(SECRET_MASK)) {
-      cfg.data = Buffer.from(unmaskConfigText(cfg.data.toString('utf8'), currentConfigText), 'utf8')
-    }
+    if (cfg) cfg.data = Buffer.from(unmaskConfigText(cfg.data.toString('utf8'), currentConfigText), 'utf8')
+  } else if (fromSnapshot) {
+    // 本机没有可回填的配置：掩码文件留着，恢复时宿主看到占位符会当你还没配这个模块
+    const cfg = picked.find((f) => f.path === 'data/config.json')
+    if (cfg) cfg.data = Buffer.from(unmaskConfigText(cfg.data.toString('utf8'), ''), 'utf8')
   }
   if (!picked.some((f) => f.path === 'data/config.json')) throw new Error('这个备份里没有 config.json，不能恢复这个模式')
   let total = 0
@@ -258,7 +322,9 @@ function buildFilteredZip({ files, pluginManifest, mode, currentConfigText = '',
     workspaceDir: mode === 'memory' ? (currentWorkspaceDir || base.workspaceDir || '') : (base.workspaceDir || ''),
     platform: base.platform || process.platform,
     market: Array.isArray(base.market) ? base.market : [],
-    sessions: 0,
+    // 清单里的 sessions 是宿主判断「这个包带不带会话」的依据，得按实际挑进来的文件数报，不能照抄源包：
+    // 源包是瘦包（sessions=0）却挑进了 dsh-sessions/ 的话，不重算就会让宿主当成没会话而覆盖掉。
+    sessions: entries.filter((e) => e.name.startsWith('dsh-sessions/')).length,
     files: entries.length + 1,
     bytes: total,
     skipped: [],
@@ -301,7 +367,7 @@ export async function restoreSnapshot({
   stage, sync = true, onLog = () => {},
 }) {
   if (!SNAP_RE.test(String(id || ''))) throw new Error('快照 id 不合法')
-  if (!['full', 'config', 'memory'].includes(mode)) throw new Error('恢复模式不对')
+  if (!MODES.includes(mode)) throw new Error('恢复模式不对')
   if (sync) {
     await syncMirror({
       mirrorDir, owner: remote.owner, repo: remote.repo, branch: remote.branch,
@@ -313,21 +379,33 @@ export async function restoreSnapshot({
   const man = JSON.parse(readFileSync(file, 'utf8'))
   if (!man || man.app !== 'aurabot-gitee-snapshot' || !Array.isArray(man.files)) throw new Error('快照清单格式不对')
 
+  const state = { sizes: new Map(man.files.map((f) => [f.path, Number(f.size) || 0])), chatlogBytes: 0 }
   const files = []
-  for (const f of man.files.filter((x) => selected(x.path, mode))) {
+  const dropped = []
+  for (const f of man.files.filter((x) => selected(x.path, mode, state))) {
     if (f.path === 'data/config.json' && mode === 'memory' && currentConfigText) continue
-    const parts = []
-    for (const hash of f.chunks || []) parts.push(readChunk(mirrorDir, hash))
-    const data = parts.length === 1 ? parts[0] : Buffer.concat(parts)
-    if (data.length !== Number(f.size)) throw new Error(`${f.path} 大小对不上，快照可能损坏`)
-    files.push({ path: f.path, data, mtime: f.mtime })
+    // 单块坏了不连坐整包：浏览器正在写的文件（Bookmark*、Preferences 之类）经常出现「清单 hash 和存档对不上」，
+    // 这种文件本来也没有恢复价值，丢掉并记下来就行。
+    try {
+      const parts = []
+      for (const hash of f.chunks || []) parts.push(readChunk(mirrorDir, hash))
+      const data = parts.length === 1 ? parts[0] : Buffer.concat(parts)
+      if (data.length !== Number(f.size)) throw new Error(`大小对不上（清单 ${f.size} / 实际 ${data.length}）`)
+      files.push({ path: f.path, data, mtime: f.mtime })
+    } catch (err) {
+      dropped.push({ path: f.path, reason: err.message })
+    }
   }
+  if (dropped.length) {
+    onLog(`跳过 ${dropped.length} 个读不回来的文件：${dropped.slice(0, 3).map((d) => d.path).join('、')}${dropped.length > 3 ? ' 等' : ''}`)
+  }
+  if (!files.length) throw new Error(`这个快照在这个模式下没有可恢复的文件${dropped.length ? `（${dropped.length} 个文件损坏）` : ''}：换一个快照或用 --mode full`)
   const built = buildFilteredZip({
     files, pluginManifest: man.pluginManifest, mode, currentConfigText, currentWorkspaceDir,
-    createdAt: man.createdAt, name: zipNameOf(man.createdAt),
+    createdAt: man.createdAt, name: zipNameOf(man.createdAt), keepManifestSessions: true,
   })
   const result = await stage(built.zip, built.name, { snapshot: id, mode, bytes: built.bytes, files: built.files })
-  return { ok: true, snapshot: id, mode, zip: built.name, bytes: built.bytes, files: built.files, result }
+  return { ok: true, snapshot: id, mode, zip: built.name, bytes: built.bytes, files: built.files, dropped, result }
 }
 
 /** git add / commit / push；只推新块和 manifest，git 会自然去重。 */
@@ -350,4 +428,10 @@ export async function commitAndPush({ mirrorDir, remote, helper, message, onLog 
   throw new Error(humanGit(last, 'git push'))
 }
 
-export { CHUNK_SIZE, MAX_RESTORE, SNAP_RE, zipNameOf }
+export { CHUNK_SIZE, MAX_RESTORE, MODES, MODE_LABEL, SNAP_RE, zipNameOf, pickSlim, MODE_PICK_HINT }
+const MODE_PICK_HINT = {
+  slim: '模块代码 + 模块状态 + 人格 + 记忆库 + 聊天流水 + 配置，不含任何媒体与浏览器资料',
+  full: '除媒体与浏览器资料外的全部数据',
+  config: '只回滚配置、人格与模块',
+  memory: '只回滚记忆库、人格记忆、聊天流水，不碰当天配置',
+}

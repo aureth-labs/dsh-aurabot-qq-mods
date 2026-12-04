@@ -46,8 +46,24 @@ function findEocd(buf) {
 }
 
 /**
- * 读 zip，返回 [{ name, method, size, packed, mtime, read() }]。
- * read() 每次解压一份；大包不会一次性全部展开。
+ * 读 zip 的中央目录，返回条目数组（不展开数据）。
+ *
+ * 每个条目形如：
+ *   {
+ *     name: string,        // 条目路径，不使用反斜杠
+ *     method: 0 | 8,       // 0 = store，8 = deflate
+ *     size: number,        // 解压后字节数（取自中央目录，可能为 0 或写入端估算值）
+ *     packed: number,      // 压缩后字节数
+ *     crc: number,         // 写入端的 CRC32，可用于校验 read() 的结果
+ *     flags: number,       // 通用标志位（0x0800 = 文件名为 UTF-8）
+ *     mtime: number,       // 毫秒时间戳
+ *     read(): Buffer,      // 惰性解压，每次调用都重新解一份；大包不会一次性全部展开
+ *   }
+ *
+ * 注意：条目本身**不带** data 字段，数据只能通过 `entry.read()` 取。
+ * 需要一次性拿到全部内容时写 `readZip(buf).map((e) => ({ name: e.name, data: e.read() }))`。
+ * `size` 来自中央目录，不是实际解压长度；要严格限制内存占用时，应以
+ * `e.read().length` 或 `e.size` 的较小值判断，并在解压异常时兜底。
  */
 export function readZip(buf) {
   if (!Buffer.isBuffer(buf) || buf.length < 22) throw new Error('不是有效的 zip')
