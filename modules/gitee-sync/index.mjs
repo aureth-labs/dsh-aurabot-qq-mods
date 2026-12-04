@@ -36,8 +36,9 @@ export default {
   id: ID,
   name: 'Gitee 备份同步',
   version: '1.2.0',
-  api: 1,
-  description: 'Gitee 双向备份：拉回、三种恢复模式、按内容分块的增量快照',
+  api: 2,
+  description: 'Gitee 双向备份：拉回、四种恢复模式、按内容分块的增量快照',
+  platforms: ['*'],
   navGroup: 'system',
   defaults: {
     owner: '',
