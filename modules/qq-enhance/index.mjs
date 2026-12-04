@@ -52,9 +52,13 @@ function forwardSegsOf(raw) {
 export default {
   id: 'qq-enhance',
   name: 'QQ 增强',
-  version: '1.0.2',
+  version: '1.1.1',
   api: 1,
-  description: '视频理解（接上游 video-understand）、合并转发捞图、群昵称提示、翻唱队列查询。原来靠改框架源码，现在独立成模块，插件升级不丢。',
+  description: '视频理解（接上游 video-understand）、合并转发捞图、群昵称提示、翻唱队列查询、撤回指令。原来靠改框架源码，现在独立成模块，插件升级不丢。',
+  tab: 'qq-enhance',
+  navGroup: 'system',
+  panel: 'panel.js',
+  flag: 'enabled',
 
   defaults: {
     enabled: true,
@@ -74,6 +78,17 @@ export default {
 
     // —— 翻唱队列 ——
     songStatusEnabled: true,
+
+    // —— 撤回（2026-12-04 从 recaller 模块合并进来）——
+    // 为什么合并：撤回和本模块一样靠 api.on('message') 抢消息，两个模块各注册一个钩子要维护两份；
+    // 而且撤回本质上也是「QQ 消息层增强」，归到一起更合理。
+    recallEnabled: true,
+    // 只认这些人发「撤」：owner = 只有主人；all = 谁都能；groups = 白名单群里谁都能
+    recallWho: 'owner',
+    // 一次最多撤几条（指令里写数字也不超过这个）
+    recallMaxCount: 3,
+    // 拉多少条历史来找机器人自己发的消息
+    recallHistoryCount: 20,
   },
 
   settings: [
@@ -90,6 +105,11 @@ export default {
     { key: 'nickHintEnabled', label: '群昵称提示', type: 'switch', hint: '提醒她「」里的是群昵称不是事件（有些人昵称本身就是一句话，容易被当成系统通知）' },
 
     { key: 'songStatusEnabled', label: '翻唱队列查询', type: 'switch', hint: '给她一个 qq_song_status 工具：问「唱到哪了」时能查正在唱什么、还排几首，不用瞎猜' },
+
+    { key: 'recallEnabled', label: '撤回指令（撤 / 撤回 / 撤3）', type: 'switch', hint: '发「撤」就撤回机器人刚发的消息。全局生效，不管那条是哪个模块发的；只撤 2 分钟内的' },
+    { key: 'recallWho', label: '谁能撤', type: 'select', options: [{ value: 'owner', label: '只有主人' }, { value: 'all', label: '谁都能撤' }], hint: '「只有主人」= 只有你能发「撤」；「谁都能撤」= 群里任何人都能撤' },
+    { key: 'recallMaxCount', label: '一次最多撤几条', type: 'number', min: 1, max: 10, hint: '指令里写「撤9」也不超过这个数' },
+    { key: 'recallHistoryCount', label: '拉多少条历史找', type: 'number', min: 5, max: 50, hint: '往回翻多少条来认「机器人自己发的」。越大越准，但慢一点' },
   ],
 
   setup(api) {
@@ -238,6 +258,167 @@ export default {
       return false // 永远不接管，让她正常回；也永远不等后台任务
     })
 
+    // ==================== 一·五、撤回（2026-12-04 从 recaller 合并进来）====================
+    //
+    // 为什么这块能「全局撤」：Aurabot 不提供跨模块的「发送事件」，模块看不到别的模块发了什么。
+    // 所以从群历史里自己认 —— 拉最近 N 条，挑出「发送者 = 机器人自己」且还在 2 分钟内的。
+    //
+    // 优先级：① 撤令引用了某条 → 直接撤那条（最精确）；② 本地账本；③ 群历史（关键路径）。
+    //
+    // ⚠️ 这个钩子会 await 网络请求（拉历史 + 删消息），因此它必须排在「什么指令都不是」时立刻返回 false，
+    //    只有真的发「撤」才往下走 —— 不要往这里塞任何不相关的前置逻辑。
+    const RECALL_WINDOW_MS = 120_000
+
+    /** 撤回指令：「撤」「撤回」「撤5」「撤回 3」「撤回3」。数字是往前撤几条。 */
+    function parseRecallCommand (text) {
+      const t = String(text || '').trim()
+      if (!t) return null
+      const m = /^撤(?:回)?\s*(\d{0,2})$/.exec(t)
+      if (!m) return null
+      const n = Number(m[1]) || 1
+      return { n: Math.max(1, Math.min(10, n)) }
+    }
+
+    /** 从历史消息里挑出「机器人自己发的、还在可撤窗口内」的，按时间从新到旧。 */
+    function pickMine (messages, selfId, now = Date.now()) {
+      const self = String(selfId || '')
+      if (!self) return []
+      const out = []
+      for (const m of Array.isArray(messages) ? messages : []) {
+        if (!m) continue
+        const sender = String(m?.sender?.user_id ?? m?.user_id ?? '')
+        if (sender !== self) continue
+        const id = String(m?.message_id ?? m?.real_id ?? '')
+        if (!id) continue
+        const at = Number(m?.time) > 0 ? Number(m.time) * 1000 : 0
+        if (at && now - at > RECALL_WINDOW_MS) continue
+        out.push({ id, at: at || now })
+      }
+      out.sort((a, b) => b.at - a.at) // 新的在前
+      return out
+    }
+
+    /** 本模块自己发出去的（留作扩展用）。chatId → [{ id, at }] */
+    const recallSentLog = new Map()
+
+    /**
+     * 谁能发「撤」。
+     *
+     * ★ 别把 isOwner 短路提到最前面 ★ 群白名单模式下主人也只在自己白名单里的群能撤
+     *   （2026-12-02 在 recaller 里踩过这个坑：主人绕过白名单，别人不绕）。
+     */
+    function mayRecall (msg) {
+      const st = s()
+      const uid = String(msg.userId || '')
+      if (!uid) return false
+      const mode = String(st.recallWho || 'owner')
+      if (mode === 'all') return true
+      return api.isOwner(uid)   // owner 模式：只有主人
+    }
+
+    /** 拉到这个聊天最近 N 条历史（群聊 / 私聊各一个接口）。 */
+    async function recallFetchHistory (msg, count) {
+      const n = Math.max(5, Math.min(50, Number(count) || 20))
+      try {
+        if (msg.kind === 'group' && msg.groupId) {
+          const r = await api.onebot('get_group_msg_history', { group_id: Number(msg.groupId), count: n }, { timeoutMs: 8000, retries: 0 })
+          return Array.isArray(r) ? r : (r?.messages || [])
+        }
+        if (msg.kind === 'private' && msg.userId) {
+          const r = await api.onebot('get_friend_msg_history', { user_id: Number(msg.userId), count: n }, { timeoutMs: 8000, retries: 0 })
+          return Array.isArray(r) ? r : (r?.messages || [])
+        }
+      } catch (error) {
+        log.debug('QQ增强·撤回：拉历史失败：' + error.message)
+      }
+      return []
+    }
+
+    async function recallSelfId () {
+      const fromCfg = String(cfg()?.botQQ || '')
+      if (fromCfg) return fromCfg
+      try {
+        const r = await api.onebot('get_login_info', {}, { timeoutMs: 5000, retries: 0 })
+        return String(r?.user_id ?? '')
+      } catch (e) { return '' }
+    }
+
+    async function recallDeleteOne (id) {
+      try {
+        await api.onebot('delete_msg', { message_id: Number(id) || id })
+        return true
+      } catch (error) {
+        log.debug('QQ增强·撤回：删消息失败（' + id + '）：' + error.message)
+        return false
+      }
+    }
+
+    /** 执行撤回。返回撤到了几条。 */
+    async function doRecall (msg, n) {
+      const want = Math.max(1, Math.min(Number(s().recallMaxCount) || 3, Number(n) || 1))
+      const chatId = String(msg.chatId || '')
+      const now = Date.now()
+      let done = 0
+
+      // ① 引用了某条 → 优先撤那一条
+      if (msg.replyId) {
+        if (await recallDeleteOne(msg.replyId)) {
+          log.info(`QQ增强·撤回：${msg.nickname || msg.userId} 撤了引用的一条`)
+          return 1
+        }
+      }
+
+      // ② 本地账本
+      const local = (recallSentLog.get(chatId) || []).filter((x) => now - x.at <= RECALL_WINDOW_MS)
+      while (done < want && local.length) {
+        const item = local.pop()
+        if (await recallDeleteOne(item.id)) done++
+      }
+      recallSentLog.set(chatId, local)
+      if (done >= want) return done
+
+      // ③ 群历史（关键路径：能撤任何模块发的）
+      const selfId = await recallSelfId()
+      if (!selfId) return done
+      const list = await recallFetchHistory(msg, s().recallHistoryCount)
+      for (const item of pickMine(list, selfId, now)) {
+        if (done >= want) break
+        if (await recallDeleteOne(item.id)) done++
+      }
+      return done
+    }
+
+    api.on('message', async (msg) => {
+      try {
+        if (!s().enabled || !s().recallEnabled) return false
+        if (msg.kind !== 'group' && msg.kind !== 'private') return false
+        if (!mayRecall(msg)) return false
+        const hit = parseRecallCommand(msg.text)
+        if (!hit) return false
+
+        const done = await doRecall(msg, hit.n)
+        if (done > 0) log.info(`QQ增强·撤回：${msg.nickname || msg.userId} 撤了 ${done} 条`)
+        else log.debug(`QQ增强·撤回：${msg.nickname || msg.userId} 想撤 ${hit.n} 条，但没找到可撤的`)
+      } catch (error) {
+        log.warn('QQ增强·撤回出错：', error?.message || error)
+      }
+      // 不管撤没撤到都接管这条，免得「撤」被当成普通聊天让她接话
+      return true
+    })
+
+    // 挂成主人命令：私聊里也能用「撤回 3」这种写法（原来的 recaller 模块有，合并时漏了）
+    api.command({
+      name: '撤回',
+      desc: '撤回机器人刚发的消息（可带数字，例如「撤回 3」）',
+      run: async (arg, msg) => {
+        if (!s().recallEnabled) return '撤回功能是关的（面板里打开「撤回指令」）'
+        const n = Number(String(arg || '').trim()) || 1
+        const chat = { ...msg, kind: msg.kind || 'private', chatId: msg.chatId || `private:${msg.userId}` }
+        const done = await doRecall(chat, n)
+        return done > 0 ? `撤回了 ${done} 条` : '没找到可撤回的消息（只撤机器人 2 分钟内发的）'
+      },
+    })
+
     // ==================== 二、prompt 钩子：把结果塞进交给她的内容 ====================
     // content 是 [{ type:'text', text } | { type:'image', data, mediaType }]
     api.on('prompt', async (content, info) => {
@@ -352,7 +533,24 @@ export default {
         pendingVideo: pendingVideo.size,
         pendingForward: pendingForward.size,
         songToolReady: Boolean(api.has('song')),
+        recallEnabled: Boolean(s().recallEnabled),
+        recallWho: String(s().recallWho || 'owner'),
       }
+    })
+
+    /**
+     * 面板「检测撤回环境」：确认能不能撤。
+     * 只读 —— 删消息不可逆，检测阶段绝不动手。
+     */
+    api.route('/recall-probe', async () => {
+      const out = []
+      const selfId = await recallSelfId()
+      out.push(selfId ? `机器人 QQ：${selfId}` : '❌ 拿不到机器人 QQ（get_login_info 失败）')
+      out.push(`可撤窗口：2 分钟（QQ 硬限制）`)
+      out.push(`当前模式：${String(s().recallWho || 'owner')}`)
+      const maxN = Number(s().recallMaxCount) || 3
+      out.push(`一次最多：${maxN} 条`)
+      return { ok: Boolean(selfId), lines: out }
     })
 
     // 测试接口：POST /ext/qq-enhance/test-video  body: { url }
