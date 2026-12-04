@@ -1,0 +1,27 @@
+{
+  "id": "girlbox",
+  "name": "女友盲盒",
+  "version": "1.2.0",
+  "category": "social",
+  "tags": [
+    "画图",
+    "盲盒",
+    "抽卡",
+    "女友"
+  ],
+  "platforms": [
+    "qq"
+  ],
+  "author": "大肥鱼",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "description": "发「女友盲盒」随机抽一种画风画一个女性角色，全身图、动作随机；共用「生图」页的接口配置，有独立的群白名单",
+  "capabilities": [
+    "network",
+    "filesystem",
+    "process",
+    "plugin-config"
+  ]
+}
