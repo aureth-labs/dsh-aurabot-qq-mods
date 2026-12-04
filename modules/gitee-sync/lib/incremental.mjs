@@ -25,6 +25,8 @@ const SNAP_RE = /^snap-\d{8}-\d{6}(?:-\d+)?$/
 const CACHE_RE = /(^|\/)(browser|edge-profile|Cache|Code Cache|GPUCache|ShaderCache|GrShaderCache|Crashpad|component_crx_cache|ProvenanceData|EdgeOnDeviceSpeechModel)(\/|$)/i
 /** 不管宿主有没有打瘦身补丁，分块前都强制跳过浏览器资料。 */
 const SNAPSHOT_SKIP = /^data\/(?:xhs|douyin)\/edge-profile\//
+/** 规范化后的路径一律用 `/` 分隔，所以这里的斜杠不能再转义（写成 `\/` 会永远匹配不上）。 */
+const APP_BUILD_RE = /\/app\/(?:node_modules|dist)\//
 
 const SECRET_MASK = '***AURABOT-SECRET***'
 const SECRET_FIELD_RE = /^(apiKey|token|accessToken|refreshToken|secret|secretKey|accessKey|privateKey|clientSecret|password|webuiPassword|httpToken|wsToken|fishApiKey|cookie|cookies|sessionToken|botToken|appSecret)$/i
@@ -220,7 +222,7 @@ function selected(path, mode) {
   // config-modules：配置、人格定义、模块代码与模块状态；不碰记忆库和聊天流水
   if (path === 'data/config.json') return true
   if (/^data\/(?:personas\/|persona-look\/|modules\/)/.test(path)) return true
-  if (/^data\/modules-data\//.test(path)) return !CACHE_RE.test(path) && !/\/app\/(?:node_modules|dist)\//.test(path)
+  if (/^data\/modules-data\//.test(path)) return !CACHE_RE.test(path) && !APP_BUILD_RE.test(path)
   return false
 }
 
