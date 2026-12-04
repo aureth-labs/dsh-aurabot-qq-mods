@@ -1,10 +1,10 @@
 {
   "id": "gitee-sync",
   "name": "Gitee 备份同步",
-  "version": "1.0.0",
-  "description": "把 Gitee 私有仓库里的备份拉回本地并恢复，补上插件只能推不能拉的那一半；顺带修好 Git Credential Manager 抢答旧令牌导致的推送失败",
+  "version": "1.1.0",
+  "description": "Gitee 双向备份：拉回、全量/配置模块/仅记忆三种恢复模式，以及按内容分块的增量快照",
   "category": "manage",
-  "tags": ["备份", "恢复", "Gitee", "同步", "换电脑"],
+  "tags": ["备份", "恢复", "Gitee", "同步", "增量"],
   "author": "Winston",
   "license": "MIT",
   "api": 1,

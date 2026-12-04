@@ -16,14 +16,17 @@
  *       恢复是破坏性操作，命令必须带 --yes，面板必须点确认。
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 
 import { DIR_RE, ZIP_RE, groupFiles, humanBytes, looksLikeZip, stampOf } from './lib/archive.mjs'
 import { helperScript, syncMirror, toMsys } from './lib/git.mjs'
-import { listRemoteArchives } from './lib/gitee.mjs'
+import { ensurePrivateRepo, listRemoteArchives, readRemoteFile } from './lib/gitee.mjs'
+import { commitAndPush, createSnapshotFromZip, filterBackupZip, listSnapshots, restoreSnapshot } from './lib/incremental.mjs'
+import { createSlimBackup, findPluginRoot } from './lib/backup-child.mjs'
 
 const ID = 'gitee-sync'
 /** 分卷合并后 Buffer 的上限。Node 的单个 Buffer 约 2GB，留出余量。 */
@@ -32,42 +35,30 @@ const MAX_MERGE = 1900 * 1024 * 1024
 export default {
   id: ID,
   name: 'Gitee 备份同步',
-  version: '1.0.0',
+  version: '1.1.0',
   api: 1,
-  description: '从 Gitee 私有仓库拉回备份并恢复，补上插件只能推不能拉的另一半',
+  description: 'Gitee 双向备份：拉回、三种恢复模式、按内容分块的增量快照',
   navGroup: 'system',
   defaults: {
     owner: '',
     repo: '',
     branch: '',
     token: '',
+    snapshotRepo: '',
+    snapshotBranch: '',
   },
   settings: [
-    { key: 'owner', label: 'Gitee 用户名（留空沿用云备份设置）', type: 'text', placeholder: '如 winston021' },
+    { key: 'owner', label: 'Gitee 用户名（留空沿用云备份设置）', type: 'text', placeholder: '如 your-name' },
     { key: 'repo', label: '仓库名（留空沿用云备份设置）', type: 'text', placeholder: '如 aurabot-backup' },
     { key: 'branch', label: '分支（留空用 master）', type: 'text', placeholder: 'master' },
     { key: 'token', label: '令牌（留空沿用云备份设置）', type: 'password', hint: '只有面板里的令牌读不到时才需要在这里补一份' },
+    { key: 'snapshotRepo', label: '增量快照仓库（留空 = 备份仓库名 + -snap）', type: 'text', placeholder: '如 aurabot-backup-snap' },
+    { key: 'snapshotBranch', label: '增量快照分支（留空沿用上面分支）', type: 'text', placeholder: 'master' },
   ],
   panel: 'panel.js',
 
   setup(api) {
     const log = api.log
-
-    /**
-     * 插件的备份会把 config.json 原样打进 zip，里面是 SnowLuma 密码、各家 apiKey、
-     * 登录 cookie 和云备份令牌。打过脱敏补丁后这些字段在包里变成占位符、
-     * 恢复时再用本机现值补回。插件升级会覆盖补丁，所以每次启动查一次。
-     */
-    const secretPatch = () => {
-      try {
-        return readFileSync(join(api.root, 'src', 'core', 'backup.js'), 'utf8').includes('AURABOT-SECRET-REDACT')
-      } catch {
-        return null
-      }
-    }
-    if (secretPatch() === false) {
-      log.warn('备份脱敏补丁没生效：现在打包会把密钥明文带进去。跑一遍 modules/gitee-sync/scripts/apply-secret-patch.mjs，再重启 DSH')
-    }
 
     // ---------- 配置 ----------
 
@@ -83,7 +74,7 @@ export default {
       let token = String(saved.token || '')
       // 宿主给面板回显的配置可能把令牌换成 ***，这种情况必须用模块自己存的那份
       if (!token || token.includes('*')) token = String(mine.token || '')
-      return { owner, repo, branch, token, keep: Number(saved.keep) || 7 }
+      return { owner, repo, branch, token, keep: Number(saved.keep) || 3 }
     }
 
     function requireRemote() {
@@ -111,6 +102,22 @@ export default {
      */
     const mirrorDir = () => join(homedir(), '.aurabot', 'gitee-mirror')
     const downloadDir = () => join(homedir(), '.aurabot', 'downloads')
+    /** 插件数据根目录（api.dataDir() 是 modules-data/gitee-sync）。 */
+    const dataRoot = () => join(api.dataDir(), '..', '..')
+    const backupScript = fileURLToPath(new URL('./scripts/create-backup.mjs', import.meta.url))
+    const MODE_LABEL = { full: '全量', config: '仅配置/模块', memory: '仅记忆' }
+    /** 增量快照单独一个仓库：旧全量包会把同一个仓撑过 Gitee 1GB 配额。 */
+    const snapshotRemoteOf = () => {
+      const base = remoteOf()
+      const mine = api.settings() || {}
+      const repo = String(mine.snapshotRepo || '').trim() || `${base.repo}-snap`
+      const branch = String(mine.snapshotBranch || '').trim() || base.branch
+      return { ...base, repo, branch }
+    }
+    const snapMirrorDir = (r) => join(homedir(), '.aurabot', 'gitee-snapshots', r.owner, r.repo)
+    const readLocalConfig = () => {
+      try { return readFileSync(join(dataRoot(), 'config.json'), 'utf8') } catch { return '' }
+    }
 
     // ---------- 读远端 ----------
 
@@ -182,7 +189,7 @@ export default {
      * restore=false：只把 zip 落到模块自己的目录，方便主人手动导入，不动 pending，重启也不会换数据。
      * restore=true ：交给插件的暂存流程，重启 DSH 后正式换上。
      */
-    async function pull(key, { restore = false } = {}) {
+    async function pull(key, { restore = false, mode = 'full' } = {}) {
       const items = await listRemote()
       const target = pick(items, key)
       if (!target) throw new Error('没找到这份备份：先发「备份列表」看看现在有什么')
@@ -210,17 +217,27 @@ export default {
       if (!backup || typeof backup.stageReceivedBackup !== 'function') {
         throw new Error('这个版本的插件没开放恢复接口（api.lib core/backup.js），升级 Aurabot 到 1.3.0 以上再试')
       }
-      const result = await backup.stageReceivedBackup(buf, zip)
+      const filtered = mode === 'full'
+        ? { buf, name: zip }
+        : filterBackupZip({
+            buf, mode,
+            currentConfigText: readLocalConfig(),
+            currentWorkspaceDir: api.config()?.workspaceDir || '',
+            name: zip,
+          })
+      if (!MODE_LABEL[mode]) throw new Error('恢复模式不对')
+      const result = await backup.stageReceivedBackup(filtered.buf, filtered.name)
       const files = result && result.files ? result.files : null
-      log.info(`已从 Gitee 拉回 ${target.dir}（${humanBytes(buf.length)}${files ? '，' + files + ' 个文件' : ''}）`)
+      log.info(`已从 Gitee 拉回 ${target.dir}（${MODE_LABEL[mode]}，${humanBytes(filtered.buf.length)}${files ? '，' + files + ' 个文件' : ''}）`)
       return {
         ok: true,
         dir: target.dir,
-        zip,
-        bytes: buf.length,
+        zip: filtered.name,
+        bytes: filtered.buf.length,
         files,
+        mode,
         restored: true,
-        message: `已拉回 ${stampOf(target.dir)} 的备份（${humanBytes(buf.length)}）${files ? '，' + files + ' 个文件' : ''}。重启 DSH 后换上。`,
+        message: `已拉回 ${stampOf(target.dir)} 的备份（${MODE_LABEL[mode]}，${humanBytes(filtered.buf.length)}）${files ? '，' + files + ' 个文件' : ''}。重启 DSH 后换上。`,
       }
     }
 
@@ -252,6 +269,73 @@ export default {
         return { ok: true, message: res.message || '推送完成' }
       } finally {
         mod.pushHooks.spawn = original
+      }
+    }
+
+    // ---------- 增量快照 ----------
+
+    /** 生成 slim 备份 → 拆块 → 只推新块 + manifest。 */
+    async function snapshotCreate() {
+      const r = snapshotRemoteOf()
+      await ensurePrivateRepo({ owner: r.owner, repo: r.repo, token: r.token })
+      const pluginRoot = findPluginRoot()
+      if (!pluginRoot) throw new Error('找不到插件安装目录（dsh-aurabot-qq）')
+      log.info('增量快照：生成 slim 备份（跳过 xhs/edge-profile）…')
+      const made = await createSlimBackup({
+        pluginRoot,
+        dataRoot: dataRoot(),
+        scriptPath: backupScript,
+        version: api.version,
+        workspaceDir: api.config()?.workspaceDir || '',
+      })
+      log.info(`增量快照：备份包 ${made.name}（${humanBytes(made.bytes)}，${made.files} 个文件）`)
+      const mirror = snapMirrorDir(r)
+      await syncMirror({
+        mirrorDir: mirror, owner: r.owner, repo: r.repo, branch: r.branch,
+        token: r.token, helper: helperPath(), onLog: (line) => log.info(line),
+      })
+      const man = createSnapshotFromZip({
+        zipPath: made.file, mirrorDir: mirror, keep: r.keep,
+        onLog: (line) => log.info(line),
+      })
+      await commitAndPush({
+        mirrorDir: mirror, remote: r, helper: helperPath(),
+        message: `snapshot ${man.id} (${man.totals.files} files, +${man.totals.newChunks} chunks)`,
+        onLog: (line) => log.info(line),
+      })
+      try { rmSync(made.file, { force: true }) } catch { /* 留一份也不影响 */ }
+      return {
+        ok: true,
+        snapshot: man.id,
+        files: man.totals.files,
+        bytes: man.totals.bytes,
+        chunks: man.totals.chunks,
+        newChunks: man.totals.newChunks,
+        newBytes: man.totals.newBytes,
+        message: `增量快照 ${man.id} 已推送：${man.totals.files} 个文件，新增 ${man.totals.newChunks} 块 / ${humanBytes(man.totals.newBytes)}`,
+      }
+    }
+
+    async function snapshotList() {
+      const r = snapshotRemoteOf()
+      const items = await listSnapshots({ readRemoteFile, owner: r.owner, repo: r.repo, token: r.token })
+      return { ok: true, items, repo: r.repo, branch: r.branch }
+    }
+
+    async function snapshotRestore(id, mode = 'full') {
+      const r = snapshotRemoteOf()
+      const backup = api.lib('core/backup.js')
+      if (!backup || typeof backup.stageReceivedBackup !== 'function') throw new Error('这个版本的插件没开放恢复接口')
+      const res = await restoreSnapshot({
+        mirrorDir: snapMirrorDir(r), remote: r, helper: helperPath(), id, mode,
+        currentConfigText: readLocalConfig(),
+        currentWorkspaceDir: api.config()?.workspaceDir || '',
+        stage: (buf, name) => backup.stageReceivedBackup(buf, name),
+        onLog: (line) => log.info(line),
+      })
+      return {
+        ...res,
+        message: `已暂存快照 ${id}（${MODE_LABEL[mode]}，${humanBytes(res.bytes)}，${res.files} 个文件）。重启 DSH 后换上。`,
       }
     }
 
@@ -317,6 +401,58 @@ export default {
       },
     })
 
+    api.command({
+      name: '快照推送',
+      aliases: ['增量备份', '快照备份'],
+      desc: '生成瘦身备份并按内容分块，只推 Gitee 上还没有的块',
+      async run() {
+        try {
+          return (await snapshotCreate()).message
+        } catch (error) {
+          return '增量快照失败：' + error.message
+        }
+      },
+    })
+
+    api.command({
+      name: '快照列表',
+      aliases: ['增量列表'],
+      desc: '看 Gitee 上的增量快照',
+      async run() {
+        try {
+          const { items } = await snapshotList()
+          if (!items.length) return '远端还没有增量快照。发「快照推送」生成第一份。'
+          return ['远端增量快照（1 最新）：', ...items.slice(0, 8).map((s, i) =>
+            `${i + 1}. ${s.id} · ${humanBytes(s.bytes)} · ${s.files} 个文件 · 新增 ${s.newChunks || 0} 块`),
+            '', '恢复：/快照恢复 1 --mode memory --yes（full / config / memory）'].join('\n')
+        } catch (error) {
+          return '读不到快照：' + error.message
+        }
+      },
+    })
+
+    api.command({
+      name: '快照恢复',
+      aliases: ['增量恢复'],
+      desc: '从增量快照恢复：/快照恢复 1 --mode memory --yes',
+      async run(arg) {
+        const text = String(arg || '').trim()
+        if (!/--yes|确认/.test(text)) return '这一步会暂存一份云端快照，重启 DSH 后生效。确认无误请在命令末尾加 --yes。'
+        const modeMatch = /--mode\s+(full|config|memory)/i.exec(text)
+        const mode = modeMatch ? modeMatch[1].toLowerCase() : 'full'
+        const key = text.replace(/--mode\s+\w+/i, '').replace(/--yes|确认/g, '').trim()
+        try {
+          const { items } = await snapshotList()
+          const item = !key ? items[0] : (/^\d+$/.test(key) ? items[Number(key) - 1] : items.find((x) => x.id.includes(key)))
+          if (!item) return '没找到这个快照：先发「快照列表」看看。'
+          const r = await snapshotRestore(item.id, mode)
+          return r.message + '\n现在重启 DSH，她才会用上这份数据。'
+        } catch (error) {
+          return '快照恢复失败：' + error.message
+        }
+      },
+    })
+
     // ---------- 面板接口 ----------
 
     const guard = async (fn) => {
@@ -339,8 +475,8 @@ export default {
       return {
         ok: true,
         remote: { owner: r.owner, repo: r.repo, branch: r.branch, hasToken: Boolean(r.token) },
+        snapshot: { repo: snapshotRemoteOf().repo, branch: snapshotRemoteOf().branch },
         mirror: existsSync(join(mirrorDir(), '.git')),
-        secretPatch: secretPatch(),
         local: local.slice(0, 10),
         pending: pending ? { files: pending.files, createdAt: pending.createdAt } : null,
       }
@@ -355,12 +491,19 @@ export default {
 
     api.route('/restore', async (req) => guard(async () => {
       const b = await body(req)
-      return pull(b?.name || '', { restore: true })
+      return pull(b?.name || '', { restore: true, mode: b?.mode || 'full' })
     }), { access: 'panel' })
 
     api.route('/push', () => guard(push), { access: 'panel' })
 
-    log.info('Gitee 备份同步模块已就绪：命令「备份列表 / 备份拉取 / 备份恢复 / 备份推送」')
+    api.route('/snapshot/list', () => guard(snapshotList), { access: 'panel' })
+    api.route('/snapshot/create', () => guard(snapshotCreate), { access: 'panel' })
+    api.route('/snapshot/restore', async (req) => guard(async () => {
+      const b = await body(req)
+      return snapshotRestore(b?.id || b?.name || '', b?.mode || 'full')
+    }), { access: 'panel' })
+
+    log.info('Gitee 备份同步模块已就绪：命令「备份列表 / 备份拉取 / 备份恢复 / 备份推送 / 快照推送 / 快照列表 / 快照恢复」')
 
     return {
       list: listRemote,
