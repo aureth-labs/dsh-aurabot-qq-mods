@@ -11,7 +11,7 @@ import { createLifeProjection, LIFE_RUNTIME, LIFE_SDK } from './lib/life-context
 import { createSleepInbox, LIFE_SLEEP } from './lib/life-sleep.mjs'
 
 export default {
-  id: 'character-photo', name: '模拟人生5', version: '0.8.3', api: 1, flag: 'enabled',
+  id: 'character-photo', name: '模拟人生5', version: '0.8.4', api: 1, flag: 'enabled',
   description: '生活安排、四类设定图、恋爱、拍照、相册和 QQ 收件。自动恋爱、聊天投影及主动配图需要配套宿主接口。', panel: 'panel.js', defaults: DEFAULTS,
   settings: [], // The custom panel owns grouped settings and their save actions.
   async setup(api) {
