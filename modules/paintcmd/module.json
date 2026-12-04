@@ -1,0 +1,25 @@
+{
+  "id": "paintcmd",
+  "name": "画图",
+  "version": "2.6.1",
+  "category": "creative",
+  "author": "大肥鱼",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "description": "在主人在的群里发「画图 白发红瞳美少女」就出图（先说一句「在画了喵」），支持带图改画、AI 扩写、自动学习角色外观、图库管理；不经过人格",
+  "tags": [
+    "画图",
+    "生图",
+    "AI绘画",
+    "图生图"
+  ],
+  "capabilities": [
+    "network",
+    "filesystem",
+    "process",
+    "plugin-config",
+    "plugin-internals"
+  ]
+}
