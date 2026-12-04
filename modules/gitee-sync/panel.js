@@ -14,13 +14,13 @@ const size = (n) => {
   if (v >= 1048576) return (v / 1048576).toFixed(1) + ' MB'
   return Math.ceil(v / 1024) + ' KB'
 }
-const MODE_LABEL = { full: '全量', config: '仅配置/模块', memory: '仅记忆' }
+const MODE_LABEL = { slim: '模块+记忆', full: '全量', config: '仅配置/模块', memory: '仅记忆' }
 
 return function Panel({ settings, save, toast }) {
   const [state, setState] = useState(null)
   const [items, setItems] = useState(null)
   const [snaps, setSnaps] = useState(null)
-  const [mode, setMode] = useState('full')
+  const [mode, setMode] = useState('slim')
   const [busy, setBusy] = useState('')
   const [form, setForm] = useState({ owner: '', repo: '', branch: '', token: '' })
 
@@ -134,7 +134,7 @@ return function Panel({ settings, save, toast }) {
       h('select', {
         className: 'ab-select', value: mode, 'aria-label': '恢复模式',
         onChange: (e) => setMode(e.target.value),
-      }, ['full', 'config', 'memory'].map((k) => h('option', { key: k, value: k }, MODE_LABEL[k])))),
+      }, Object.keys(state?.modes || MODE_LABEL).map((k) => h('option', { key: k, value: k }, MODE_LABEL[k])))),
 
     h('div', { className: 'ab-flex', style: { marginTop: 12 } },
       h(ui.Btn, { small: true, kind: 'primary', disabled: busy === 'list' || !ready, onClick: list }, busy === 'list' ? '读取中…' : '查看云端备份'),

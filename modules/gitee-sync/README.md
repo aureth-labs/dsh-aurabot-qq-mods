@@ -10,23 +10,40 @@
 |---|---|
 | `备份列表` | 列出 Gitee 仓库 `backups/` 里的备份（只读目录，不下载文件） |
 | `备份拉取 1` | 把第 1 份备份下载到本机，不动当前数据 |
-| `备份恢复 1 --yes` | 下载并暂存，重启 DSH 后换成这份（默认全量） |
+| `备份恢复 1 --yes` | 下载并暂存，重启 DSH 后换成这份（默认只换模块+记忆） |
 | `备份推送` | 把本机最新备份推到 Gitee |
 | `快照推送` | 生成瘦身备份 → 按内容分块 → 只推 Gitee 上还没有的块 |
-| `快照列表` | 看远端增量快照 |
-| `快照恢复 1 --mode memory --yes` | 从增量快照恢复，可选 `full / config / memory` |
+| `快照列表` | 看远端增量快照，附本次打包范围 |
+| `快照恢复 1 --mode memory --yes` | 从增量快照恢复，可选 `slim / full / config / memory` |
 
 序号按时间倒序，1 是最新的一份；也可以填日期片段，比如 `备份恢复 20261126 --yes`。
 
 面板在「系统」分组的「Gitee 备份同步」页，按钮和命令等价。
 
-## 三种恢复模式
+## 四种恢复模式
 
 | 模式 | 会换掉什么 | 不碰什么 | 适合 |
 |---|---|---|---|
-| `full` | 配置、人格、记忆、会话、模块、模块数据 | 无 | 换电脑 / 整机回滚 |
+| `slim`（默认） | 配置、人格、模块代码与模块状态、记忆库、聊天流水、会话 | 媒体、浏览器资料、缓存 | 日常换电脑 / 搬家 |
+| `full` | 同上，且不再过滤模块数据里的子目录 | 媒体、浏览器资料、缓存 | 什么都想留，但不搬垃圾 |
 | `config` | 配置、人格文件、模块代码与模块状态 | 记忆库、聊天流水 | 只回滚配置和模块 |
 | `memory` | 记忆库、人格记忆、聊天流水、心情、目的/自主状态 | 当前配置、模块代码 | 只回滚记忆，不覆盖当天配置 |
+
+所有模式**都不会**把媒体和浏览器资料写回磁盘：`data/xhs`、`data/douyin`、`data/stickers`、`data/imagegen`、`data/local`（TTS 音频）、`data/bili-shots`、`data/video-out`，以及任何层级的 `browser/`、`edge-profile/`、`Cache/`、`*.aurabot-cache/`、`node_modules/`。这些要么绑定当前电脑，要么本机重建更快；老备份包里塞着 1GB 浏览器缓存，全量恢复时也不该再写回去。
+
+`slim` 到底收什么（白名单，其余一律不进包）：
+
+```text
+data/config.json                  配置（快照里强制脱敏）
+data/personas/ persona-look/      人格文件
+data/modules/                     模块代码
+data/modules-data/<模块>/         模块状态；可用设置 scopeModules 限定范围
+data/memory.sqlite(-wal)          记忆库
+data/sessions.json mood.json recall-log.json diary.json stats.json
+data/chatlog/                     聊天流水，整体上限 60MB，超了就不进包
+data/purpose/ data/autotelic/     目的与自主状态
+dsh-sessions/                     DSH 会话记录
+```
 
 `memory` 模式会把**本机当前**的 `config.json` 放进恢复包，避免把配置一起回滚；记忆库仍然按备份时间点整组替换，所以备份时间点之后的记忆不会自动合并。恢复前插件会把当前文件挪到 `backups/pre-restore-<时间戳>/`，需要找回时去那里拿。
 
@@ -40,9 +57,17 @@ snapshots/<id>/manifest.json         文件 → 块列表
 snapshots/index.json                 快照索引
 ```
 
-每次快照先生成一份备份包，再把包里的每个文件拆成块；只有远端没有的块才会写进 git。manifest 很小，所以第二次之后通常只传几十 KB 到几 MB。恢复时按 manifest 把块拼回文件，再生成只含目标文件的 zip 交给插件 `stageReceivedBackup`，三种模式共用同一条安全链路。
+每次快照先生成一份备份包，再把包里的每个文件拆成块；只有远端没有的块才会写进 git。manifest 很小，所以第二次之后通常只传几十 KB 到几 MB。恢复时按 manifest 把块拼回文件，再生成只含目标文件的 zip 交给插件 `stageReceivedBackup`，四种模式共用同一条安全链路。
 
-快照分块时会强制跳过浏览器资料目录（`data/xhs/edge-profile`、`data/douyin/edge-profile`），这类缓存常有 1GB 以上，且绑定当前电脑，恢复后本来就要重新登录。
+分块前会强制跳过媒体与浏览器资料（`data/xhs`、`data/stickers`、`data/local`、任何层级的 `browser/` 等），这类缓存常有 1GB 以上且绑定当前电脑，恢复后本来就要重新登录。实测本机 994MB 的老备份包，瘦身后是 44MB。
+
+### 打包范围怎么定
+
+`scopeModules` 留空时按这个顺序取：设置里的列表 → 上次推送记录（`scope.json`）→ 扫描 `modules-data/` 现有子目录。想固定范围就在设置里填 `memory,autotelic,meme-wiki` 这样的列表；只有这几个模块的 `modules-data` 会进包，其余模块状态不进。
+
+### 单块损坏不会连坐
+
+浏览器在写 `BookmarkMergedSurfaceOrdering`、`Preferences` 这类文件时，快照记录的 hash 和存档经常对不上。恢复时这类文件会被跳过并记进返回值的 `dropped`，其余文件照常恢复；只有在**一个文件都拼不出来**时才报错。
 
 ### 为什么单独一个仓库
 
@@ -58,7 +83,21 @@ Gitee 免费私有仓库有 1GB 配额。全量备份仓累积几份后很容易
 
 增量快照在拆块前会把 `data/config.json` 里的 `apiKey / token / password / cookie / secret / accessToken …` 替换成 `***AURABOT-SECRET***`。恢复时用**本机当前**配置补回；本机也没有（新电脑）就删掉这个字段，等你自己重填。
 
-这一步在模块里完成，不依赖宿主是否打过补丁，也不会修改插件安装目录里的任何文件。
+这一步在模块里完成，不依赖宿主是否打过补丁，也不会修改插件安装目录里的任何文件。注意：插件自己生成的**普通备份**（面板「立即备份」）里 `config.json` 仍是明文，只有走快照路径才会脱敏。
+
+## 备份仓库别再填成快照仓
+
+模块设置里的「仓库名」和「增量快照仓库」必须是**两个不同**的仓库。填成同一个时，备份清单会去快照仓找 `backups/` 目录，永远是空的——这个坑 1.1.1 起会直接报错提示。
+
+## 宿主侧的配套补丁（可选）
+
+模块只负责自己这条路。要让**插件面板的普通备份/恢复**也不再搬媒体，需要给 `dsh-aurabot-qq` 的 `src/core/backup.js` 打两处补丁：
+
+- `SKIP` 补上 `xhs`、`stickers`、`imagegen`、`local`、`callme` 这些媒体目录，以及 `xhs/edge-profile`。
+- 增加按路径段匹配的 `PROFILE_SEG_RE`，挡住 `modules-data/breeze/browser/` 这类藏在模块数据里的完整 Chrome 用户目录。
+- `safeName()` 里同样拒绝这些路径，恢复时不会把它们写回磁盘。
+
+不改宿主也能用：所有恢复模式在模块里已经先过滤过一遍。
 
 ## 顺带修好了一个坑
 
