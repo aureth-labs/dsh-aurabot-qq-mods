@@ -18,7 +18,7 @@ export async function restrictedTurn(api, prompt, previous, seconds) {
       if(agent.id!==childId)return
       agent.ctx.tools.restrict({allow:[]})
       agent.ctx.tools.register(api.defineTool({
-        name:toolName,description:'读取本宠物最近五次已完成的通信。',properties:{},
+        name:toolName,description:'读取主人允许的本宠物近期通信。',properties:{},
         execute:async()=>{audit('执行 '+toolName+'，返回 '+previous.length+' 封已完成通信');return {ok:true,message:JSON.stringify(previous)}}
       }))
       const registry=agent.ctx.tools
