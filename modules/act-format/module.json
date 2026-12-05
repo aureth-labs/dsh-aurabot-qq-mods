@@ -15,6 +15,7 @@
   "minPluginVersion": "1.2.0",
   "requires": [],
   "capabilities": [
-    "filesystem"
+    "filesystem",
+    "plugin-internals"
   ]
 }

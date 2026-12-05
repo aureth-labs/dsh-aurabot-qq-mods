@@ -168,7 +168,7 @@ function clamp(n, lo, hi) {
 export default {
   id: 'act-format',
   name: '动作互动',
-  version: '0.2.0',
+  version: '0.3.0',
   api: 1,
   description:
     '把 *动作* 这类包裹文本解析成结构化动作（观察者，不拦消息）；睡眠期间只保留模糊体感残留，不记录具体发生了什么',
@@ -256,6 +256,29 @@ export default {
       api.log.warn('动作模块状态读取失败，按空状态启动：' + (error?.message || error))
     }
 
+    let migratedOldProfile = false
+
+    // 从 0.2.x 升上来的旧存档：profile 是 { areas, verbs, strength }，没有 groups。
+    // 那套数据跟新结构（部位 → { 质感: 强度 }）对不上，也分不清哪条质感属于哪个部位，
+    // 留着只会让旧感受一直挂在身上。直接清掉，从下一觉重新开始记。
+    {
+      const oldProf = st.profile
+      if (oldProf && (!oldProf.groups || typeof oldProf.groups !== 'object')
+        && (oldProf.areas || oldProf.verbs || oldProf.strength)) {
+        st.profile = null
+        st.residue = 0
+        st.residueAt = 0
+        st.residueText = ''
+        st.residueTextAt = 0
+        st.polishedFor = 0
+        st.residueInjectAt = 0
+        st.wokeAt = 0
+        api.log.info('[act-format] 清掉了 0.2.x 的旧体感数据（areas/verbs 结构），按新格式重新开始')
+        migratedOldProfile = true
+      }
+    }
+
+
     const save = () => {
       try {
         const tmp = `${file}.tmp`
@@ -265,6 +288,9 @@ export default {
         api.log.warn('动作模块状态保存失败：' + (error?.message || error))
       }
     }
+
+    // 刚才清掉旧存档的话，这里补一次落盘
+    if (migratedOldProfile) save()
 
     // ---------------------------------------------------------------- 睡眠状态端口（可插拔）
     // 本模块不绑定任何具体的睡眠模块：默认自动探测已安装的（night → real-life），
