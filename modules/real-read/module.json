@@ -1,0 +1,14 @@
+{
+  "id": "real-read",
+  "name": "真读一条",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "从热榜挑一条真点开读完再说；没读到内容（登录墙/验证码）不算读过，读后感想会检查是不是在假装",
+  "category": "social",
+  "tags": ["热榜", "阅读", "自律"],
+  "author": "YG",
+  "license": "MIT",
+  "minPluginVersion": "1.2.0",
+  "requires": ["tophub"],
+  "capabilities": ["network", "filesystem", "plugin-config", "plugin-internals"]
+}
