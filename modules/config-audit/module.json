@@ -1,0 +1,14 @@
+{
+  "id": "config-audit",
+  "name": "配置冲突自检",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "按语义分组比对所有模块配置，找出「同一个时间有多个值」「多个模块抢着主动发消息」这类冲突",
+  "category": "manage",
+  "tags": ["配置", "自检", "冲突"],
+  "author": "YG",
+  "license": "MIT",
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["plugin-config", "plugin-internals"]
+}
