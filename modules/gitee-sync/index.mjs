@@ -36,7 +36,7 @@ export default {
   id: ID,
   name: 'Gitee 备份同步',
   version: '1.2.0',
-  api: 2,
+  api: 1,
   description: 'Gitee 双向备份：拉回、四种恢复模式、按内容分块的增量快照',
   platforms: ['*'],
   navGroup: 'system',
@@ -80,9 +80,10 @@ export default {
       const owner = pick(mine.owner, saved.owner)
       const repo = pick(mine.repo, saved.repo)
       const branch = pick(mine.branch, saved.branch, 'master')
-      let token = String(saved.token || '')
-      // 宿主给面板回显的配置可能把令牌换成 ***，这种情况必须用模块自己存的那份
-      if (!token || token.includes('*')) token = String(mine.token || '')
+      // 模块设置里填了就用模块那份（设置项的说明就是「留空才沿用云备份」）。
+      // 以前反过来：优先云备份的旧令牌，导致在模块里换新令牌完全不生效。
+      let token = String(mine.token || '').trim()
+      if (!token || token.includes('*')) token = String(saved.token || '')
       return { owner, repo, branch, token, keep: Number(saved.keep) || 3 }
     }
 
