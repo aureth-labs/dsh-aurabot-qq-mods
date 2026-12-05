@@ -1,13 +1,14 @@
 {
   "id": "gitee-sync",
   "name": "Gitee 备份同步",
-  "version": "1.1.0",
-  "description": "Gitee 双向备份：拉回、全量/配置模块/仅记忆三种恢复模式，以及按内容分块的增量快照",
+  "version": "1.2.0",
+  "description": "Gitee 双向备份：拉回、模块+记忆/全量/配置/记忆四种恢复模式，以及按内容分块的增量快照",
   "category": "manage",
   "tags": ["备份", "恢复", "Gitee", "同步", "增量"],
   "author": "Winston",
   "license": "MIT",
-  "api": 1,
+  "api": 2,
+  "platforms": ["*"],
   "minPluginVersion": "1.3.0",
   "requires": [],
   "capabilities": ["network", "filesystem", "process", "plugin-config", "plugin-internals"]

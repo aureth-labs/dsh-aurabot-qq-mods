@@ -20,9 +20,9 @@ export function findPluginRoot() {
 }
 
 /**
- * @returns {Promise<{file:string,name:string,bytes:number,files:number}>}
+ * @returns {Promise<{file:string,name:string,bytes:number,files:number,expectOk?:boolean,expectMissing?:string[]}>}
  */
-export function createSlimBackup({ pluginRoot, dataRoot, scriptPath, version = '', workspaceDir = '', timeoutMs = 40 * 60 * 1000 }) {
+export function createSlimBackup({ pluginRoot, dataRoot, scriptPath, version = '', workspaceDir = '', expect = [], timeoutMs = 40 * 60 * 1000 }) {
   return new Promise((resolve, reject) => {
     if (!pluginRoot) return reject(new Error('找不到 dsh-aurabot-qq 安装目录'))
     if (!dataRoot) return reject(new Error('找不到插件数据目录'))
@@ -33,6 +33,7 @@ export function createSlimBackup({ pluginRoot, dataRoot, scriptPath, version = '
       DSH_HOME: process.env.DSH_HOME || join(homedir(), '.dsh'),
       AURABOT_VERSION: String(version || ''),
       AURABOT_WORKSPACE_DIR: String(workspaceDir || ''),
+      AURABOT_EXPECT: JSON.stringify(Array.isArray(expect) ? expect : []),
     }
     let child
     try {

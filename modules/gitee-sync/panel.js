@@ -14,13 +14,13 @@ const size = (n) => {
   if (v >= 1048576) return (v / 1048576).toFixed(1) + ' MB'
   return Math.ceil(v / 1024) + ' KB'
 }
-const MODE_LABEL = { full: '全量', config: '仅配置/模块', memory: '仅记忆' }
+const MODE_LABEL = { slim: '模块+记忆', full: '全量', config: '仅配置/模块', memory: '仅记忆' }
 
 return function Panel({ settings, save, toast }) {
   const [state, setState] = useState(null)
   const [items, setItems] = useState(null)
   const [snaps, setSnaps] = useState(null)
-  const [mode, setMode] = useState('full')
+  const [mode, setMode] = useState('slim')
   const [busy, setBusy] = useState('')
   const [form, setForm] = useState({ owner: '', repo: '', branch: '', token: '' })
 
@@ -134,7 +134,7 @@ return function Panel({ settings, save, toast }) {
       h('select', {
         className: 'ab-select', value: mode, 'aria-label': '恢复模式',
         onChange: (e) => setMode(e.target.value),
-      }, ['full', 'config', 'memory'].map((k) => h('option', { key: k, value: k }, MODE_LABEL[k])))),
+      }, Object.keys(state?.modes || MODE_LABEL).map((k) => h('option', { key: k, value: k }, MODE_LABEL[k])))),
 
     h('div', { className: 'ab-flex', style: { marginTop: 12 } },
       h(ui.Btn, { small: true, kind: 'primary', disabled: busy === 'list' || !ready, onClick: list }, busy === 'list' ? '读取中…' : '查看云端备份'),
@@ -181,10 +181,14 @@ return function Panel({ settings, save, toast }) {
 
     h('div', { className: 'ab-small ab-muted', style: { marginTop: 12, lineHeight: 1.8 } },
       h('div', null, '「只下载」把合并好的 zip 放到模块目录，不动当前数据；「拉回并恢复」交给插件的暂存流程，重启 DSH 才生效。'),
-      h('div', null, '恢复模式：全量替换记忆/配置/会话；仅配置/模块不碰记忆库；仅记忆保留当前配置，只回滚记忆和会话。'),
+      h('div', null, '恢复模式：模块+记忆只换模块、人格和记忆，不含媒体；全量替换全部内容（浏览器资料仍会剔除）；仅配置/模块不碰记忆库；仅记忆保留当前配置，只回滚记忆和会话。'),
       h('div', null, '镜像放在 ~/.aurabot/gitee-mirror（在插件数据目录外，不会被下次备份打进 zip）；空间紧可以删掉，下次自动重下。'),
-      h('div', null, 'QQ 命令：备份列表 / 备份拉取 1 / 备份恢复 1 --yes / 备份推送 / 快照推送 / 快照列表 / 快照恢复 1 --mode memory --yes'),
+      h('div', null, 'QQ 命令：备份列表 / 备份拉取 1 / 备份恢复 1 --yes / 备份推送 / 快照推送 / 快照列表 / 快照恢复 1 --mode slim --yes（slim / full / config / memory）'),
+      h('div', { style: { marginTop: 10 } },
+        '上面「备份」是云端仓库里的备份；「增量快照」是只传变化块的版本，两者各自独立，恢复时用哪个就点哪个，不需要先下载。'),
       state && state.local && state.local.length
-        ? h('div', { style: { marginTop: 6 } }, '本机已有备份：' + state.local.slice(0, 3).map((b) => b.name + '（' + size(b.bytes) + '）').join('、'))
+        ? h('div', { style: { marginTop: 4 } },
+          `本机 backups 目录另有 ${state.local.length} 份：` + state.local.slice(0, 3).map((b) => b.name + '（' + size(b.bytes) + '）').join('、')
+          + (state.local.length > 3 ? ' 等' : '') + '。这些是这台电脑自己打的包，和上面的云端备份、快照不是一回事，恢复用不到它们。')
         : null))
 }
