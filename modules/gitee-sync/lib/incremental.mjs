@@ -116,6 +116,9 @@ function unmaskConfigText(text, localText) {
         if (typeof own === 'string' && own) node[k] = own
         else delete node[k]
       } else if (v && typeof v === 'object') walk(v, own, depth + 1)
+      // 快照里的密钥字段可能是「空」而不是掩码（打快照时那份配置本来就没填）：
+      // 空值会把本机好用的密钥覆盖掉，等于恢复一次令牌就丢一次。这里用本机值补回。
+      else if (v === '' && typeof own === 'string' && own && SECRET_FIELD_RE.test(k)) node[k] = own
     }
   }
   walk(parsed, local)
