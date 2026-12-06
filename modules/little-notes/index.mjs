@@ -324,11 +324,13 @@ export default {
         },
         execute: async ({ limit } = {}) => {
           const db = readDb(dir)
-          const all = listOf(db, chat.chatId).filter((e) => !e.deletedAt)
+          const cross = Boolean(isAllOwner()) && (chat?.kind === 'private' || chat?.kind === 'group')
+          const all = scopedEntries(db, chat, cross).sort((a, b) => (a.at || 0) - (b.at || 0))
           if (!all.length) return { ok: true, message: '本子还是空白的，想到值得记的就 note_add 记一笔。' }
           const n = Math.max(1, Math.min(50, Number(limit) || 10))
           const picked = all.slice(-n).reverse()
-          return { ok: true, message: `本子上共 ${all.length} 条，最近 ${picked.length} 条：\n` + picked.map((e) => fmt(e, true)).join('\n') }
+          const scopeHead = cross ? `全库共 ${all.length} 条` : `当前${chat?.kind === 'group' ? '群本' : '本'}共 ${all.length} 条`
+          return { ok: true, message: `${scopeHead}，最近 ${picked.length} 条：\n` + picked.map((e) => fmt(e, true, chat.chatId)).join('\n') }
         },
       })
 

@@ -426,6 +426,88 @@ test('语义召回：无字面命中时 note_search 与 prompt 注入均可按�
   }
 })
 
+test('note_recent 跨全库权限边界与本子归属标签', async () => {
+  const rdir = mkdtempSync(join(tmpdir(), 'little-notes-recent-'))
+  const rtoolFns = []
+  let ownerTurnIds = new Set(['s-priv', 's-grp-owner'])
+  const rapi = {
+    dataDir: () => rdir,
+    config: () => ({ ownerQQ: '10001', ownerName: '老公', memory: { vector: { enabled: false } } }),
+    settings: () => ({ vectorRecall: false }),
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+    tool(fn) { rtoolFns.push(fn) },
+    defineTool: (p) => p,
+    rule() {},
+    context() {},
+    command() {},
+    route() {},
+    every() {},
+    later() {},
+    on() {},
+    think: async () => '',
+    send() {},
+    core: {
+      hub: { turnSendersAllOwner: (sid) => ownerTurnIds.has(sid), chatLogOf: () => [] },
+      http: { body: async (req) => req.__body },
+    },
+  }
+
+  try {
+    mod.setup(rapi)
+    const privTools = rtoolFns[0]({ chat: { chatId: 'private:10001', kind: 'private' }, level: 'full', sessionId: 's-priv' })
+    const grpOwnerTools = rtoolFns[0]({ chat: { chatId: 'group:888', kind: 'group' }, level: 'group-full', sessionId: 's-grp-owner' })
+    const grpGuestTools = rtoolFns[0]({ chat: { chatId: 'group:888', kind: 'group' }, level: 'social', sessionId: 's-grp-guest' })
+    const grpMixedTools = rtoolFns[0]({ chat: { chatId: 'group:888', kind: 'group' }, level: 'group-full', sessionId: 's-grp-mixed' })
+
+    // 写入时间错开的数据（包含私聊本、当前群 888、其他群 999）
+    writeFileSync(join(rdir, 'notes.json'), JSON.stringify({
+      'private:10001': [
+        { id: 'p1', at: 1000, kind: 'fact', about: '老公', text: '私聊旧记录' },
+        { id: 'p2', at: 3000, kind: 'promise', about: '老公', text: '私聊最新约定' },
+      ],
+      'group:888': [
+        { id: 'g1', at: 2000, kind: 'note', about: '群友A', text: '群888中间记录' },
+      ],
+      'group:999': [
+        { id: 'o1', at: 4000, kind: 'said', about: '路人', text: '群999最新发言' },
+      ],
+    }))
+
+    // 1) 主人私聊：看全库 4 条，按时间倒序，群条目带 [群 xxx]，当前私聊条目不带本子标签
+    const rPriv = await byName(privTools, 'note_recent').execute({ limit: 10 })
+    assert.equal(rPriv.ok, true)
+    assert.match(rPriv.message, /^全库共 4 条，最近 4 条：/)
+    const privLines = rPriv.message.split('\n').slice(1)
+    assert.match(privLines[0], /群 999.*群999最新发言/)
+    assert.match(privLines[1], /私聊最新约定/)
+    assert.doesNotMatch(privLines[1], /私聊本/)
+    assert.match(privLines[2], /群 888.*群888中间记录/)
+
+    // 2) 群聊纯主人轮（在 group:888）：看全库 4 条，非本群私聊条带 [私聊本]，当前群条不带本子标签
+    const rGrpOwner = await byName(grpOwnerTools, 'note_recent').execute({ limit: 10 })
+    assert.equal(rGrpOwner.ok, true)
+    assert.match(rGrpOwner.message, /^全库共 4 条，最近 4 条：/)
+    const grpOwnerLines = rGrpOwner.message.split('\n').slice(1)
+    assert.match(grpOwnerLines[0], /群 999.*群999最新发言/)
+    assert.match(grpOwnerLines[1], /私聊本.*私聊最新约定/)
+    assert.match(grpOwnerLines[2], /群888中间记录/)
+    assert.doesNotMatch(grpOwnerLines[2], /群 888/)
+
+    // 3) 群聊访客轮 & 混合轮（主人+群友）：仅看当前群本 1 条，绝不泄露私聊本或群 999
+    for (const tools of [grpGuestTools, grpMixedTools]) {
+      const res = await byName(tools, 'note_recent').execute({ limit: 10 })
+      assert.equal(res.ok, true)
+      assert.match(res.message, /^当前群本共 1 条，最近 1 条：/)
+      assert.match(res.message, /群888中间记录/)
+      assert.doesNotMatch(res.message, /私聊/)
+      assert.doesNotMatch(res.message, /群999/)
+      assert.doesNotMatch(res.message, /群 888/)
+    }
+  } finally {
+    rmSync(rdir, { recursive: true, force: true })
+  }
+})
+
 test('收尾清理临时目录', () => {
   rmSync(dir, { recursive: true, force: true })
   assert.ok(true)
