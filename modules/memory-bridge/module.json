@@ -1,0 +1,14 @@
+{
+  "id": "memory-bridge",
+  "name": "跨来源统一记忆",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "把说说、日记、B站、抖音刷过的内容归到同一处记忆，被问起时能一起答上来",
+  "category": "manage",
+  "tags": ["记忆", "归一", "跨来源"],
+  "author": "YG",
+  "license": "MIT",
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem"]
+}
