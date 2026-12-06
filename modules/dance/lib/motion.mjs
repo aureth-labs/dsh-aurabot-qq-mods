@@ -5,26 +5,26 @@ export const PRESETS = {
   sway: {
     name: '摇摆',
     description: '左右晃，肩膀和脑袋轻轻歪，最不挑形象的一支。',
-    fps: 12, seconds: 4, bob: 4, sway: 12, tilt: 6, squish: 0.02, spin: 0,
+    fps: 12, seconds: 4, bob: 4, sway: 12, tilt: 6, squish: 0.02, pace: 1,
   },
   bounce: {
     name: '蹦迪',
     description: '一跳一跳的，落地时压扁一点，动起来最热闹。',
-    fps: 12, seconds: 3, bob: 16, sway: 5, tilt: 2, squish: 0.07, spin: 0,
+    fps: 12, seconds: 3, bob: 16, sway: 5, tilt: 2, squish: 0.07, pace: 1,
   },
-  spin: {
-    name: '转圈',
-    description: '整圈转过来，顺便带一点呼吸感。适合正面站好的形象。',
-    fps: 14, seconds: 4, bob: 6, sway: 0, tilt: 0, squish: 0.03, spin: 360,
+  step: {
+    name: '踏步',
+    description: '左右交替踩着拍子跳，歪头幅度最大，节奏感最强。',
+    fps: 12, seconds: 4, bob: 14, sway: 22, tilt: 14, squish: 0.08, pace: 2,
   },
   nod: {
     name: '点头',
     description: '小幅度的上下点头，像在跟着节拍应和。',
-    fps: 10, seconds: 3, bob: 3, sway: 3, tilt: 1, squish: 0.10, spin: 0,
+    fps: 10, seconds: 3, bob: 3, sway: 3, tilt: 1, squish: 0.10, pace: 1,
   },
 }
 
-export const MOTION_FIELDS = ['name', 'description', 'fps', 'seconds', 'bob', 'sway', 'tilt', 'squish', 'spin', 'poses']
+export const MOTION_FIELDS = ['name', 'description', 'fps', 'seconds', 'bob', 'sway', 'tilt', 'squish', 'pace', 'poses']
 
 export function listPresets() {
   return Object.entries(PRESETS).map(([id, p]) => ({ id, name: p.name, description: p.description }))
@@ -46,7 +46,8 @@ export function resolveMotion(settings = {}, custom = null) {
     sway: clamp(number(merged.sway, preset.sway), 0, 80),
     tilt: clamp(number(merged.tilt, preset.tilt), 0, 30),
     squish: clamp(number(merged.squish, preset.squish), 0, 0.3),
-    spin: clamp(number(merged.spin, preset.spin), -360, 360),
+    // 一拍走几步：1 = 整个循环晃一遍，2 = 晃两遍（踏步）。取整才能首尾接上。
+    pace: clamp(Math.round(number(merged.pace, preset.pace)), 1, 4),
     poses: Array.isArray(merged.poses) ? merged.poses.map((n) => Math.max(0, Math.round(number(n, 0)))) : [],
   }
 }
@@ -59,15 +60,16 @@ export function frameStates(motion) {
   for (let i = 0; i < total; i++) {
     const t = i / total
     const phase = t * Math.PI * 2
+    const step = phase * (motion.pace || 1)
     const beat = phase * 2
     const poseIndex = poses[Math.floor(t * poses.length) % poses.length]
     states.push({
       index: i,
       poseIndex,
       // 正数是往上、往右
-      offsetX: Math.round(motion.sway * Math.sin(phase) * 100) / 100,
+      offsetX: Math.round(motion.sway * Math.sin(step) * 100) / 100,
       offsetY: Math.round(motion.bob * (0.5 - 0.5 * Math.cos(beat)) * 100) / 100,
-      rotation: ((motion.tilt * Math.sin(phase - 0.6) + motion.spin * t) * Math.PI) / 180,
+      rotation: ((motion.tilt * Math.sin(step - 0.6)) * Math.PI) / 180,
       scaleX: 1 + motion.squish * 0.6 * Math.sin(beat),
       scaleY: 1 - motion.squish * Math.sin(beat),
     })

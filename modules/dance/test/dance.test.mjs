@@ -177,7 +177,8 @@ describe('聊天里那句「跳舞」', () => {
   it('能指定舞步（id 或中文名都行）', () => {
     assert.equal(parseAsk('跳舞 蹦迪').motion, 'bounce')
     assert.equal(parseAsk('跳舞 bounce').motion, 'bounce')
-    assert.equal(parseAsk('跳个舞 转圈').motion, 'spin')
+    assert.equal(parseAsk('跳个舞 踏步').motion, 'step')
+    assert.equal(parseAsk('跳个舞 step').motion, 'step')
   })
 
   it('只是提到跳舞不算，得是在让她跳', () => {
