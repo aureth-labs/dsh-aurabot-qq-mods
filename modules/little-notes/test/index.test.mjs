@@ -277,6 +277,237 @@ test('日子提醒：到期当天主动说一句，只提一次，凌晨不说�
   assert.equal(sends.length, 0)
 })
 
+test('语义召回：无字面命中时 note_search 与 prompt 注入均可按语义召回，遵守缓存/singleflight、隐私边界与降级', async () => {
+  const vdir = mkdtempSync(join(tmpdir(), 'little-notes-vec-'))
+  const prompts = []
+  const vtoolFns = []
+  const origFetch = globalThis.fetch
+  let embedCalls = []
+  let failMode = false
+
+  // 用正交方向向量精确模拟两个语义主题：水果饮食 vs 编程框架
+  const vecFor = (txt) => {
+    if (/草莓|甜品|水果|想吃/.test(txt)) return [0.95, 0.05, 0.0]
+    if (/写代码|重构|接口|宿主/.test(txt)) return [0.0, 0.95, 0.05]
+    return [0.0, 0.0, 1.0]
+  }
+
+  globalThis.fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body || '{}'))
+    embedCalls.push(body.input)
+    if (failMode) return new Response('unauthorized', { status: 401 })
+    return new Response(JSON.stringify({
+      data: body.input.map((text, index) => ({ index, embedding: vecFor(text) })),
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+
+  let ownerTurnIds = new Set(['s-priv', 's-grp-owner'])
+  let vcfg = {
+    ownerQQ: '10001',
+    ownerName: '老公',
+    memory: {
+      vector: {
+        enabled: true,
+        baseUrl: 'https://embed.example/v1',
+        model: 'BAAI/bge-m3',
+        apiKey: 'secret-key-xyz',
+        batchSize: 2,
+        queryTimeoutMs: 2000,
+      },
+    },
+  }
+
+  const vapi = {
+    dataDir: () => vdir,
+    config: () => vcfg,
+    settings: () => ({ vectorRecall: true, recallLimit: 3, recallMinScore: 0.5, recallMinChars: 4 }),
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+    tool(fn) { vtoolFns.push(fn) },
+    defineTool: (p) => p,
+    rule() {},
+    context() {},
+    command() {},
+    route() {},
+    every() {},
+    later() {},
+    on: (ev, fn) => { if (ev === 'prompt') prompts.push(fn) },
+    think: async () => '',
+    send() {},
+    core: {
+      hub: { turnSendersAllOwner: (sid) => ownerTurnIds.has(sid), chatLogOf: () => [] },
+      http: { body: async (req) => req.__body },
+    },
+  }
+
+  try {
+    mod.setup(vapi)
+    const privTools = vtoolFns[0]({ chat: { chatId: 'private:10001', kind: 'private' }, level: 'full', sessionId: 's-priv' })
+    const grpOwnerTools = vtoolFns[0]({ chat: { chatId: 'group:888', kind: 'group' }, level: 'group-full', sessionId: 's-grp-owner' })
+    const grpGuestTools = vtoolFns[0]({ chat: { chatId: 'group:888', kind: 'group' }, level: 'social', sessionId: 's-grp-guest' })
+    const grpMixedTools = vtoolFns[0]({ chat: { chatId: 'group:888', kind: 'group' }, level: 'group-full', sessionId: 's-grp-mixed' })
+
+    // 私聊记一条、群 888 记一条不同主题
+    await byName(privTools, 'note_add').execute({ text: '他最喜欢酸甜的草莓蛋糕', kind: 'fact', about: '老公' })
+    await byName(grpGuestTools, 'note_add').execute({ text: '群里大家约好周六一起写代码重构宿主接口', kind: 'note', about: '群友A' })
+    await hooks.syncVectors()
+
+    // 1) 无字面命中：搜索「想吃点水果甜品」，私聊可语义召回「草莓蛋糕」
+    const rSem = await byName(privTools, 'note_search').execute({ keyword: '想吃点水果甜品' })
+    assert.match(rSem.message, /含语义相近 1 条/)
+    assert.match(rSem.message, /草莓蛋糕/)
+
+    // 2) 跨库权限边界（搜索工具）
+    // 2a) 群聊纯主人轮可跨到私聊本（且标明来源：私聊本）
+    const rGrpOwner = await byName(grpOwnerTools, 'note_search').execute({ keyword: '想吃点水果甜品' })
+    assert.match(rGrpOwner.message, /私聊本/)
+    assert.match(rGrpOwner.message, /草莓蛋糕/)
+    // 2b) 群友轮与混合轮（主人+群友）禁止跨出群 888
+    const rGrpGuest = await byName(grpGuestTools, 'note_search').execute({ keyword: '想吃点水果甜品' })
+    assert.doesNotMatch(rGrpGuest.message, /草莓蛋糕/)
+    const rGrpMixed = await byName(grpMixedTools, 'note_search').execute({ keyword: '想吃点水果甜品' })
+    assert.doesNotMatch(rGrpMixed.message, /草莓蛋糕/)
+
+    // 3) 每轮 prompt 注入：去掉图片占位后太短不触发；正常句跨本/防越权
+    embedCalls = []
+    const skippedShort = await prompts[0](
+      [{ type: 'text', text: '[图片][动画表情] 好' }],
+      { chat: { chatId: 'private:10001', kind: 'private' }, sessionId: 's-priv', senderId: '10001', queryText: '[图片] 好' },
+    )
+    assert.equal(skippedShort.length, 1, '去占位符后不足 4 字不请求向量')
+    assert.equal(embedCalls.length, 0)
+
+    // 3a) singleflight + 60s 缓存：并发 2 次 + 紧接着第 3 次，总共只打 1 次远端
+    const infoPriv = { chat: { chatId: 'private:10001', kind: 'private' }, sessionId: 's-priv', senderId: '10001', queryText: '今晚想吃点水果啦' }
+    const [p1, p2] = await Promise.all([
+      prompts[0]([{ type: 'text', text: '今晚想吃点水果啦' }], infoPriv),
+      prompts[0]([{ type: 'text', text: '今晚想吃点水果啦' }], infoPriv),
+    ])
+    const p3 = await prompts[0]([{ type: 'text', text: '  今晚想吃点水果啦  ' }], infoPriv)
+    assert.equal(embedCalls.length, 1, '相同 query 并发走 singleflight 且命中 60s 缓存')
+    assert.match(p1[0].text, /小本本相关记录/)
+    assert.match(p1[0].text, /草莓蛋糕/)
+    assert.equal(p2.length, 2)
+    assert.equal(p3.length, 2)
+
+    // 3b) prompt 隐私边界：群聊纯主人轮可跨到私聊本；群友轮 / 混合轮均不泄露私聊记录
+    const grpOwnerPrompt = await prompts[0](
+      [{ type: 'text', text: '今晚想吃点水果啦' }],
+      { chat: { chatId: 'group:888', kind: 'group' }, sessionId: 's-grp-owner', senderId: '10001', queryText: '今晚想吃点水果啦' },
+    )
+    assert.match(grpOwnerPrompt[0].text, /私聊本/)
+    assert.match(grpOwnerPrompt[0].text, /草莓蛋糕/)
+
+    const grpGuestPrompt = await prompts[0](
+      [{ type: 'text', text: '今晚想吃点水果啦' }],
+      { chat: { chatId: 'group:888', kind: 'group' }, sessionId: 's-grp-guest', senderId: '20002', queryText: '今晚想吃点水果啦' },
+    )
+    assert.equal(grpGuestPrompt.length, 1, '群友轮绝不注入私聊小本本')
+
+    const grpMixedPrompt = await prompts[0](
+      [{ type: 'text', text: '今晚想吃点水果啦' }],
+      { chat: { chatId: 'group:888', kind: 'group' }, sessionId: 's-grp-mixed', senderId: '10001', extraSenders: ['20002'], queryText: '今晚想吃点水果啦' },
+    )
+    assert.equal(grpMixedPrompt.length, 1, '混合轮绝不注入私聊小本本')
+
+    // 4) 远端 401 冷却后平滑降级为纯关键词匹配，不抛错
+    hooks.vecIndex.clearCache()
+    failMode = true
+    const rFallback = await byName(privTools, 'note_search').execute({ keyword: '草莓蛋糕' })
+    assert.match(rFallback.message, /草莓蛋糕/)
+    assert.doesNotMatch(rFallback.message, /含语义/)
+    const pFallback = await prompts[0](
+      [{ type: 'text', text: '想聊水果和甜品的事' }],
+      { chat: { chatId: 'private:10001', kind: 'private' }, sessionId: 's-priv', senderId: '10001', queryText: '想聊水果和甜品的事' },
+    )
+    assert.equal(pFallback.length, 1, '向量失败时跳过注入但不阻断对话')
+  } finally {
+    globalThis.fetch = origFetch
+    rmSync(vdir, { recursive: true, force: true })
+  }
+})
+
+test('note_recent 跨全库权限边界与本子归属标签', async () => {
+  const rdir = mkdtempSync(join(tmpdir(), 'little-notes-recent-'))
+  const rtoolFns = []
+  let ownerTurnIds = new Set(['s-priv', 's-grp-owner'])
+  const rapi = {
+    dataDir: () => rdir,
+    config: () => ({ ownerQQ: '10001', ownerName: '老公', memory: { vector: { enabled: false } } }),
+    settings: () => ({ vectorRecall: false }),
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+    tool(fn) { rtoolFns.push(fn) },
+    defineTool: (p) => p,
+    rule() {},
+    context() {},
+    command() {},
+    route() {},
+    every() {},
+    later() {},
+    on() {},
+    think: async () => '',
+    send() {},
+    core: {
+      hub: { turnSendersAllOwner: (sid) => ownerTurnIds.has(sid), chatLogOf: () => [] },
+      http: { body: async (req) => req.__body },
+    },
+  }
+
+  try {
+    mod.setup(rapi)
+    const privTools = rtoolFns[0]({ chat: { chatId: 'private:10001', kind: 'private' }, level: 'full', sessionId: 's-priv' })
+    const grpOwnerTools = rtoolFns[0]({ chat: { chatId: 'group:888', kind: 'group' }, level: 'group-full', sessionId: 's-grp-owner' })
+    const grpGuestTools = rtoolFns[0]({ chat: { chatId: 'group:888', kind: 'group' }, level: 'social', sessionId: 's-grp-guest' })
+    const grpMixedTools = rtoolFns[0]({ chat: { chatId: 'group:888', kind: 'group' }, level: 'group-full', sessionId: 's-grp-mixed' })
+
+    // 写入时间错开的数据（包含私聊本、当前群 888、其他群 999）
+    writeFileSync(join(rdir, 'notes.json'), JSON.stringify({
+      'private:10001': [
+        { id: 'p1', at: 1000, kind: 'fact', about: '老公', text: '私聊旧记录' },
+        { id: 'p2', at: 3000, kind: 'promise', about: '老公', text: '私聊最新约定' },
+      ],
+      'group:888': [
+        { id: 'g1', at: 2000, kind: 'note', about: '群友A', text: '群888中间记录' },
+      ],
+      'group:999': [
+        { id: 'o1', at: 4000, kind: 'said', about: '路人', text: '群999最新发言' },
+      ],
+    }))
+
+    // 1) 主人私聊：看全库 4 条，按时间倒序，群条目带 [群 xxx]，当前私聊条目不带本子标签
+    const rPriv = await byName(privTools, 'note_recent').execute({ limit: 10 })
+    assert.equal(rPriv.ok, true)
+    assert.match(rPriv.message, /^全库共 4 条，最近 4 条：/)
+    const privLines = rPriv.message.split('\n').slice(1)
+    assert.match(privLines[0], /群 999.*群999最新发言/)
+    assert.match(privLines[1], /私聊最新约定/)
+    assert.doesNotMatch(privLines[1], /私聊本/)
+    assert.match(privLines[2], /群 888.*群888中间记录/)
+
+    // 2) 群聊纯主人轮（在 group:888）：看全库 4 条，非本群私聊条带 [私聊本]，当前群条不带本子标签
+    const rGrpOwner = await byName(grpOwnerTools, 'note_recent').execute({ limit: 10 })
+    assert.equal(rGrpOwner.ok, true)
+    assert.match(rGrpOwner.message, /^全库共 4 条，最近 4 条：/)
+    const grpOwnerLines = rGrpOwner.message.split('\n').slice(1)
+    assert.match(grpOwnerLines[0], /群 999.*群999最新发言/)
+    assert.match(grpOwnerLines[1], /私聊本.*私聊最新约定/)
+    assert.match(grpOwnerLines[2], /群888中间记录/)
+    assert.doesNotMatch(grpOwnerLines[2], /群 888/)
+
+    // 3) 群聊访客轮 & 混合轮（主人+群友）：仅看当前群本 1 条，绝不泄露私聊本或群 999
+    for (const tools of [grpGuestTools, grpMixedTools]) {
+      const res = await byName(tools, 'note_recent').execute({ limit: 10 })
+      assert.equal(res.ok, true)
+      assert.match(res.message, /^当前群本共 1 条，最近 1 条：/)
+      assert.match(res.message, /群888中间记录/)
+      assert.doesNotMatch(res.message, /私聊/)
+      assert.doesNotMatch(res.message, /群999/)
+      assert.doesNotMatch(res.message, /群 888/)
+    }
+  } finally {
+    rmSync(rdir, { recursive: true, force: true })
+  }
+})
+
 test('收尾清理临时目录', () => {
   rmSync(dir, { recursive: true, force: true })
   assert.ok(true)
