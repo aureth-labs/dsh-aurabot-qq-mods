@@ -12,7 +12,7 @@ export default {
   id: 'dance',
   name: '跳个舞',
   version: '1.0.0',
-  description: '用主人给的形象素材和动作资源，把一段循环舞蹈渲染成动图发到聊天里',
+  description: '用主人给的形象素材，配四个内置舞步，在本地把一段循环舞蹈渲染成动图发到聊天里',
   api: 1,
   defaults: {
     figurePath: '',
