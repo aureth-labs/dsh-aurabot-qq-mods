@@ -1,0 +1,16 @@
+{
+  "id": "mem-library",
+  "name": "记忆库",
+  "version": "1.0.0",
+  "description": "板块 + 条目的外置记忆库：常被翻的条目越记越清，久了会淡；带钉子与榜单，正文由主人粘贴原话",
+  "category": "manage",
+  "tags": ["记忆", "积分", "遗忘", "板块"],
+  "platforms": ["qq"],
+  "author": "兰侵",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": ["filesystem", "plugin-internals"]
+}
+

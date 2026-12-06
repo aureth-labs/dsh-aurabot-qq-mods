@@ -1,0 +1,16 @@
+{
+  "id": "scratchpad",
+  "name": "草稿纸",
+  "version": "1.0.0",
+  "description": "让她在正式回话前先把想法写在草稿纸上：草稿只落本地文件、几乎不占上下文，写到自己定稿才开始说话",
+  "category": "social",
+  "tags": ["多轮思考", "草稿", "深思", "表达"],
+  "platforms": ["qq"],
+  "author": "兰侵",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": ["filesystem", "plugin-internals"]
+}
+

@@ -1,0 +1,16 @@
+{
+  "id": "question-box",
+  "name": "自问匣",
+  "version": "1.0.0",
+  "description": "给她一个匣子：把没想明白的心事先写下来，以后抽一条慢慢想，想了可以说也可以不说",
+  "category": "social",
+  "tags": ["自主思考", "心事", "内省"],
+  "platforms": ["qq"],
+  "author": "兰侵",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": ["filesystem"]
+}
+
