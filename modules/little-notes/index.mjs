@@ -5,6 +5,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
+import { createNoteVectorIndex } from './lib/vector.mjs'
 
 const KINDS = ['said', 'promise', 'fact', 'note']
 const KIND_LABEL = { said: '他说过', promise: '答应过', fact: '他的事', note: '随手记' }
@@ -66,8 +67,17 @@ function dayOf(at) {
   return `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`
 }
 
-function fmt(e, withId) {
+function scopeLabel(noteChatId, currentChatId) {
+  if (!noteChatId || !currentChatId || noteChatId === currentChatId) return ''
+  if (noteChatId.startsWith('private:')) return '私聊本'
+  if (noteChatId.startsWith('group:')) return `群 ${noteChatId.slice('group:'.length)}`
+  return noteChatId
+}
+
+function fmt(e, withId, currentChatId = '') {
   const head = [KIND_LABEL[e.kind] || '随手记']
+  const scope = scopeLabel(e._chatId, currentChatId)
+  if (scope) head.push(scope)
   if (e.about) head.push(`关于${e.about}`)
   if (e.due) head.push(`日子 ${e.due}`)
   if (e.locked) head.push('已锁定')
@@ -75,6 +85,38 @@ function fmt(e, withId) {
   const star = e.important ? ' ⭐' : ''
   const id = withId ? `(${e.id}) ` : ''
   return `${id}[${head.join('·')}] ${dayOf(e.at)} ${String(e.text || '')}${tags}${star}`
+}
+
+function noteVectorText(e) {
+  const head = [KIND_LABEL[e.kind] || '随手记']
+  if (e.about) head.push(`关于${e.about}`)
+  const tags = Array.isArray(e.tags) && e.tags.length ? e.tags.join(' ') : ''
+  return `[${head.join('·')}] ${String(e.text || '')} ${tags}`.trim()
+}
+
+function cleanPromptQuery(s) {
+  return String(s || '')
+    .replace(/\[(?:图片|动画表情|表情|语音|视频|文件|转发聊天记录|合并转发|卡片|链接|小程序|音乐|位置|戳一戳|发来一条语音|发来一张图片)[^\]]*\]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function allActiveEntries(db) {
+  const out = []
+  for (const [cid, list] of Object.entries(db)) {
+    if (!Array.isArray(list)) continue
+    for (const e of list) {
+      if (e && !e.deletedAt) out.push({ ...e, _chatId: cid })
+    }
+  }
+  return out
+}
+
+function scopedEntries(db, chat, allOwner) {
+  if ((chat?.kind === 'private' || chat?.kind === 'group') && allOwner) {
+    return allActiveEntries(db)
+  }
+  return listOf(db, chat?.chatId).filter((e) => !e.deletedAt).map((e) => ({ ...e, _chatId: chat?.chatId || '' }))
 }
 
 // ---------- 匹配 ----------
@@ -102,7 +144,7 @@ function match(e, q) {
 export default {
   id: 'little-notes',
   name: '小本本',
-  version: '1.2.2',
+  version: '1.3.0',
   api: 1,
   description: '她想到就记一笔的小本本：他说过的话、她答应的事、关于他的事，按人按事翻得出来。不是每天一篇的日记。',
   category: 'manage',
@@ -111,8 +153,18 @@ export default {
   license: 'MIT',
   minPluginVersion: '1.2.0',
   requires: [],
-  capabilities: ['filesystem', 'plugin-config', 'plugin-internals'],
-  defaults: { maxPerChat: MAX_DEFAULT, enabled: true, nightlyTidy: true, tidyHour: 23, dueRemind: true },
+  capabilities: ['network', 'filesystem', 'plugin-config', 'plugin-internals'],
+  defaults: {
+    maxPerChat: MAX_DEFAULT,
+    enabled: true,
+    nightlyTidy: true,
+    tidyHour: 23,
+    dueRemind: true,
+    vectorRecall: true,
+    recallLimit: 3,
+    recallMinScore: 0.52,
+    recallMinChars: 6,
+  },
   panel: 'panel.js',
   settings: [
     { key: 'enabled', label: '启用小本本', type: 'switch', hint: '关掉后她记不了也翻不了' },
@@ -120,6 +172,10 @@ export default {
     { key: 'nightlyTidy', label: '每晚整理', type: 'switch', hint: '每晚扫一遍当天聊天，让她自己挑值得记的补进本子（每本最多补 5 条）' },
     { key: 'tidyHour', label: '每晚几点整理', type: 'number', min: 20, max: 23, step: 1 },
     { key: 'dueRemind', label: '日子到了主动提', type: 'switch', hint: '记了日子的事，当天早上 8 点后她会主动提一句' },
+    { key: 'vectorRecall', label: '语义召回注入', type: 'switch', hint: '每轮自动按语义从允许的小本本里挑相关记录塞进上下文（复用记忆库的向量配置；仅私聊和群聊主人轮可跨全库）' },
+    { key: 'recallLimit', label: '每轮最多注入几条', type: 'number', min: 1, max: 10, step: 1 },
+    { key: 'recallMinScore', label: '语义相关度门槛', type: 'number', min: 0.2, max: 0.9, step: 0.05, hint: '越高越严格，0.52 左右合适；远端失败时自动降级关键词匹配' },
+    { key: 'recallMinChars', label: '太短的话不查', type: 'number', min: 1, max: 50, step: 1, hint: '去掉图片/表情占位符后短于这个字数就不查' },
   ],
 
   setup(api) {
@@ -131,6 +187,38 @@ export default {
       return Number.isFinite(n) && n >= 10 ? Math.floor(n) : MAX_DEFAULT
     }
     const who = () => String(api.config().ownerName || '主人')
+    const recallLimit = () => Math.max(1, Math.min(10, Math.round(Number(api.settings().recallLimit) || 3)))
+    const recallMinScore = () => {
+      const n = Number(api.settings().recallMinScore)
+      return Number.isFinite(n) && n >= 0.1 && n <= 0.95 ? n : 0.52
+    }
+    const recallMinChars = () => Math.max(1, Math.min(50, Math.round(Number(api.settings().recallMinChars) || 6)))
+
+    const vecIndex = createNoteVectorIndex({
+      dir,
+      getVectorConfig: () => api.config()?.memory?.vector,
+      formatNoteText: noteVectorText,
+      log: api.log,
+    })
+
+    const isAllOwnerPrompt = (info) => {
+      const chat = info?.chat
+      if (!chat || chat.kind === 'system') return false
+      if (!(chat.kind === 'private' || chat.kind === 'group')) return false
+      const ownerQQ = String(api.config()?.ownerQQ || '').trim()
+      if (!ownerQQ) {
+        try { return Boolean(api.core.hub.turnSendersAllOwner(info.sessionId)) } catch { return false }
+      }
+      const senders = [info?.senderId, ...(Array.isArray(info?.extraSenders) ? info.extraSenders : [])]
+        .filter(Boolean)
+        .map(String)
+      if (!senders.length) return chat.kind === 'private' && chat.chatId === `private:${ownerQQ}`
+      if (!senders.every((id) => id === ownerQQ)) return false
+      if (info?.steer && chat.kind === 'group') {
+        try { return Boolean(api.core.hub.turnSendersAllOwner(info.sessionId)) } catch { return false }
+      }
+      return true
+    }
 
     function add(chatId, e) {
       const db = readDb(dir)
@@ -150,6 +238,7 @@ export default {
       const max = cap()
       db[chatId] = trim(list, max, entry.id)
       writeDb(dir, db)
+      void vecIndex.upsert(entry)
       return entry
     }
 
@@ -182,9 +271,9 @@ export default {
 
       const searchTool = api.defineTool({
         name: 'note_search',
-        description: `翻小本本：按关键词、人、类型、日期查记过的事。${who()}问「我之前说过什么」「你答应过我什么来着」时，先翻再答，别凭空编。`,
+        description: `翻小本本：支持按语义或关键词、人、类型、日期查记过的事。${who()}问「我之前说过什么」「你答应过我什么来着」时，先翻再答，别凭空编。`,
         properties: {
-          keyword: { type: 'string', description: '关键词，在内容、标签、人名里找' },
+          keyword: { type: 'string', description: '关键词或想找的事（支持语义近似匹配）' },
           about: { type: 'string', description: '按人查，比如「' + who() + '」或某人的昵称' },
           kind: { type: 'string', description: '按类型查：said / promise / fact / note' },
           day: { type: 'string', description: '按日子查，YYYY-MM-DD，也可以只写 YYYY-MM 查一个月' },
@@ -192,12 +281,38 @@ export default {
         },
         execute: async ({ keyword, about, kind, day, limit }) => {
           const db = readDb(dir)
-          const all = listOf(db, chat.chatId).filter((e) => !e.deletedAt && match(e, { keyword, about, kind: KIND_OF.has(kind) ? kind : '', day }))
-          if (!all.length) return { ok: true, message: '本子上没有对得上的记录。' }
+          const kindFilter = KIND_OF.has(kind) ? kind : ''
+          const scoped = scopedEntries(db, chat, isAllOwner())
+          const pool = scoped.filter((e) => match(e, { about, kind: kindFilter, day }))
           const n = Math.max(1, Math.min(50, Number(limit) || 15))
-          const picked = all.slice(-n).reverse()
-          const head = `翻到 ${all.length} 条，给你最新的 ${picked.length} 条：`
-          return { ok: true, message: head + '\n' + picked.map((e) => fmt(e, true)).join('\n') }
+          const kw = String(keyword || '').trim()
+          if (!kw) {
+            if (!pool.length) return { ok: true, message: '本子上没有对得上的记录。' }
+            const picked = pool.slice(-n).reverse()
+            const head = `翻到 ${pool.length} 条，给你最新的 ${picked.length} 条：`
+            return { ok: true, message: head + '\n' + picked.map((e) => fmt(e, true, chat.chatId)).join('\n') }
+          }
+
+          const exact = pool.filter((e) => match(e, { keyword: kw })).reverse()
+          const seen = new Set(exact.map((e) => e.id))
+          let picked = exact.slice(0, n)
+          const semMinScore = Math.max(0.4, recallMinScore() - 0.08)
+          const semHits = await vecIndex.search(kw, pool, { allEntries: allActiveEntries(db), limit: n, minScore: semMinScore })
+          let semanticCount = 0
+          if (Array.isArray(semHits) && semHits.length) {
+            for (const h of semHits) {
+              if (picked.length >= n) break
+              if (seen.has(h.entry.id)) continue
+              seen.add(h.entry.id)
+              picked.push(h.entry)
+              semanticCount++
+            }
+          }
+          if (!picked.length) return { ok: true, message: '本子上没有对得上的记录。' }
+          const total = seen.size
+          const extra = semanticCount ? `（含语义相近 ${semanticCount} 条）` : ''
+          const head = `翻到 ${total} 条${extra}，给你最贴近的 ${picked.length} 条：`
+          return { ok: true, message: head + '\n' + picked.map((e) => fmt(e, true, chat.chatId)).join('\n') }
         },
       })
 
@@ -239,6 +354,7 @@ export default {
           const gone = list[idx]
           gone.deletedAt = Date.now()
           writeDb(dir, db)
+          vecIndex.remove(gone.id)
           return { ok: true, message: `划掉了：${fmt(gone, false)}` }
         },
       })
@@ -265,6 +381,38 @@ export default {
       const last = all[all.length - 1]
       const due = all.filter((e) => e.due).length
       return `【小本本】${who()}这本有 ${all.length} 条${due ? `（${due} 条带日子）` : ''}。最近一条：${fmt(last, false).slice(0, 80)}`
+    })
+
+    // 每轮按语义从允许的小本本里召回相关记录注入上下文（仅私聊和群聊主人轮可跨全库）
+    api.on?.('prompt', async (content, info) => {
+      try {
+        if (!on() || api.settings().vectorRecall === false) return content
+        const chat = info?.chat
+        if (!chat || chat.kind === 'system' || !Array.isArray(content)) return content
+        const rawQuery = info?.queryText || content.filter((c) => c && c.type === 'text').map((c) => c.text).join('\n')
+        const q = cleanPromptQuery(rawQuery)
+        if (q.length < recallMinChars()) return content
+        const db = readDb(dir)
+        const scoped = scopedEntries(db, chat, isAllOwnerPrompt(info))
+        if (!scoped.length) return content
+        const hits = await vecIndex.search(q, scoped, {
+          allEntries: allActiveEntries(db),
+          limit: recallLimit(),
+          minScore: recallMinScore(),
+        })
+        if (!hits?.length) return content
+        const block = '【小本本相关记录（按语义召回，仅供参考；与当前聊天或实证冲突时以实证为准）】\n'
+          + hits.map((h) => fmt(h.entry, false, chat.chatId)).join('\n')
+        return [{ type: 'text', text: block }, ...content]
+      } catch (error) {
+        api.log?.debug?.('[little-notes] 语义注入出错：' + (error?.message || error))
+        return content
+      }
+    })
+
+    api.later?.(5000, () => {
+      if (!on()) return
+      void vecIndex.sync(allActiveEntries(readDb(dir)))
     })
 
     // ---------- 主人命令 ----------
@@ -403,6 +551,8 @@ export default {
 
     hooks.tidyOnce = tidyOnce
     hooks.remindOnce = remindOnce
+    hooks.vecIndex = vecIndex
+    hooks.syncVectors = () => vecIndex.sync(allActiveEntries(readDb(dir)))
 
     // ---------- 面板接口 ----------
 
@@ -444,6 +594,7 @@ export default {
       if (!e) return { ok: false, message: '没找到这条' }
       e.deletedAt = Date.now()
       writeDb(dir, db)
+      vecIndex.remove(e.id)
       return { ok: true, gone: e }
     })
 
@@ -483,6 +634,7 @@ export default {
       if (!e) return { ok: false, message: '没找到这条' }
       delete e.deletedAt
       writeDb(dir, db)
+      void vecIndex.upsert(e)
       return { ok: true }
     })
 
