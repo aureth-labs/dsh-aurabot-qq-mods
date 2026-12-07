@@ -54,7 +54,7 @@ import {
   parseModelChoice, formatModelChoice, isTownSystemChat, makeResolver, stillAvailable,
 } from './lib/model.js'
 
-const VERSION = '0.10.23'
+const VERSION = '0.10.26'
 const HOUR_LIMIT = 80      // 每小时最多让 NPC 说这么多句；超了就用本地台词
 
 /**
@@ -79,6 +79,68 @@ export function shouldInjectPerception(chat) {
   if (chat.kind === 'system') return false
   if (chat.kind === 'group') return false
   return true
+}
+
+/**
+ * 主人一句「那过去吧」也必须真的动身。
+ *
+ * 12-07 真机：她说「等下课我就去」，主人回「那过去吧」，她又只回了一句
+ * 「走啦走啦」，模型没调 go_place，状态里 she.trip 一直是 null，地图自然不动。
+ * 把这类明确的放行指令做成模块侧的硬动作：不赌模型会不会想起来调工具。
+ */
+export function findTownPlace(text) {
+  const t = String(text || '').trim()
+  if (!t) return null
+  const scene = findScene(t)
+  if (scene) {
+    const sp = placesOf(scene)[0] || spotOf(scene, '')
+    return { scene, spot: sp ? sp.id : '', name: (SCENES[scene] || {}).name || scene }
+  }
+  const any = findSpotAnywhere(t)
+  if (any) {
+    const sp = any.spot
+    return { scene: any.scene, spot: sp ? sp.id : '', name: (sp && sp.name) || '' }
+  }
+  // 「去食堂吃饭」这种省略了编号的说法：全城只有一个食堂，直接认到二食堂。
+  if (/(食堂|打饭|吃饭)/.test(t)) {
+    const byAlias = findSpotAnywhere('二食堂')
+    if (byAlias) return { scene: byAlias.scene, spot: byAlias.spot.id, name: byAlias.spot.name }
+  }
+  return null
+}
+
+const GO_NOW_RE = /(过去吧|去吧|快点去|快去|赶紧去|走吧|出发吧|动身吧|(^|[，。！？\s])去)/
+const FUTURE_RE = /(明天|后天|下周|等会儿|待会儿|一会儿|等下|放学后|下课再|改天|以后)/
+
+export function ownerGoIntent(query, logs = [], chatId = '', now = Date.now()) {
+  const q = String(query || '').trim()
+  if (!q || FUTURE_RE.test(q)) return null
+  if (/[?？]$/.test(q) || /(吗|呢)[?？]?$/.test(q)) return null
+  if (!GO_NOW_RE.test(q)) return null
+
+  const cleaned = q
+    .replace(/(过去吧|去吧|快点去|快去|赶紧去|走吧|出发吧|动身吧)/g, ' ')
+    .replace(/^[那好行嗯，,\s]+/, '')
+    .trim()
+
+  // 「去二食堂吧」：这一句里就有目的地
+  let place = findTownPlace(cleaned)
+
+  // 「那过去吧」：往前翻一小段，拿刚才说好的地方（同一聊天、20 分钟内）
+  if (!place && Array.isArray(logs)) {
+    for (const row of [...logs].reverse()) {
+      if (!row || row.chatId !== chatId) continue
+      if (Math.abs(now - Number(row.t || 0)) > 20 * 60_000) continue
+      const text = String(row.text || '')
+      if (!text || text === q) continue
+      // 只接「要去」的话，别把「我刚从公园回来」当成下一步目的地
+      if (!/(去|到|前往|逛|吃|吃饭)/.test(text)) continue
+      if (/(刚才|刚刚|已经|回来|回来了)/.test(text)) continue
+      place = findTownPlace(text)
+      if (place) break
+    }
+  }
+  return place ? { place, query: q } : null
 }
 const EVENT_COOLDOWN = 100 * 60 * 1000
 const EVENT_DAY_MAX = 3
@@ -625,12 +687,37 @@ const defModule = {
         const chat = info && info.chat
         if (!shouldInjectPerception(chat)) return content
         if (!Array.isArray(content)) return content
+        const now = Date.now()
         const s = live()
-        const block = snapshot(s, Date.now(), {
+        let moved = null
+
+        // 主人私聊里明确放行（「那过去吧」）就硬动身，不赌模型会不会调 go_place。
+        const senderId = (info && info.senderId) || chat.userId
+        const owner = typeof api.isOwner === 'function' && api.isOwner(senderId)
+        if (owner && chat.kind === 'private') {
+          const chatId = chat.chatId || `private:${chat.userId}`
+          const logs = api.core?.hub?.chatLogOf?.(dayKey(now)) || []
+          const intent = ownerGoIntent(info && info.queryText, logs, chatId, now)
+          if (intent) {
+            const r = travel(s, intent.place.scene, intent.place.spot, now)
+            if (r.ok) {
+              save()
+              moved = { ...r, name: intent.place.name || (SCENES[intent.place.scene] || {}).name || '' }
+              api.log.info(`蓝汐小镇：主人放行，立即动身 → ${moved.name}`)
+            } else {
+              api.log.warn('蓝汐小镇：主人放行但没走成 ' + (r.reason || ''))
+            }
+          }
+        }
+
+        const block = snapshot(s, now, {
           weather: setting('weather'),
           events: setting('events'),
         })
-        return [{ type: 'text', text: block }, ...content]
+        const actionLine = moved
+          ? `\n【刚刚已经动身】主人让你过去，你已经${moved.onWay ? '出门前往' : '走到'} ${moved.name}。按这个事实说话，别再说「等下去」。\n`
+          : ''
+        return [{ type: 'text', text: block + actionLine }, ...content]
       } catch (error) {
         api.log.debug('蓝汐小镇：注入位置失败 ' + (error && error.message ? error.message : error))
         return content

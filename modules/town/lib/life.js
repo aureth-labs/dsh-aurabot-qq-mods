@@ -327,13 +327,16 @@ function mealsOutToday(life, now) {
  * - 不光按远近排：最近两顿吃过的那家先排除，剩下的前三名按当天日期轮换。
  *   不这么做，她会顿顿吃楼下同一家便利店——推演一周吃了 23 顿关东煮，太假了。
  */
-export function pickMealSpot(state, life, now = Date.now()) {
+export function pickMealSpot(state, life, now = Date.now(), opts = {}) {
   const s = state.she || {}
   const city = activeCity()
   const date = new Date(now)
   const money = life.wallet.money
+  const onlyScene = String(opts.onlyScene || '')
   const out = []
   for (const [sid, sc] of Object.entries(SCENES)) {
+    // 上学/放学这种锁定分区的时段只准在分区内找吃的，不让她为了吃饭翘课跑出去
+    if (onlyScene && sid !== onlyScene) continue
     for (const p of sc.spots || []) {
       const menu = menuOf(p)
       if (!menu.length) continue
@@ -380,12 +383,12 @@ export function autoCare(state, now = Date.now(), opts = {}) {
   grantAllowance(life, now)
 
   const s = state.she || {}
+  const locked = opts.routineFree === false  // 上学/放学时段：只准在分区内活动
   if (s.trip) return out                    // 在路上，先走到
   if (state.event) return out               // 有张卡等她选，别抢戏
   if (opts.busy) return out                 // 一会儿有约，别自作主张跑出去吃
   if (now < Number(s.manualUntil || 0)) return out  // 刚被主人挪过，让她待着
   if (now < Number(life.careUntil || 0)) return out
-  if (opts.routineFree === false) return out // 上学时段别乱跑
 
   const date = new Date(now)
   const hour = date.getHours()
@@ -411,7 +414,8 @@ export function autoCare(state, now = Date.now(), opts = {}) {
   // 二、就着手边能吃就吃
   // 一天只在外头吃一顿。第二顿时人还在外面，就得先回家
   const outToday = mealsOutToday(life, now)
-  if (!atHome && outToday >= 1 && go) {
+  // 锁分区时不能为了「回家吃第二顿」跑出学校，就地没有吃的就先忍着
+  if (!atHome && outToday >= 1 && go && !locked) {
     const r = go(state, 'home', 'kitchen', now)
     out.moved = Boolean(r.ok)
     if (r.ok) out.log.push('她饿了，今天在外头吃过了，回家吃。')
@@ -439,7 +443,7 @@ export function autoCare(state, now = Date.now(), opts = {}) {
 
   // 三、在家：做饭吃。一天里还没在外面吃过，就出去吃一顿——不然太闷
   if (atHome) {
-    const target = wantOut ? pickMealSpot(state, life, now) : null
+    const target = wantOut ? pickMealSpot(state, life, now, { onlyScene: locked ? s.scene : '' }) : null
     if (target && go) {
       const r = go(state, target.scene, target.spotId, now)
       out.moved = Boolean(r.ok)
@@ -468,7 +472,7 @@ export function autoCare(state, now = Date.now(), opts = {}) {
 
   // 四、在外面：白天就近找店；深夜不出门，回家
   if (!night) {
-    const target = pickMealSpot(state, life, now)
+    const target = pickMealSpot(state, life, now, { onlyScene: locked ? s.scene : '' })
     if (target && go) {
       const r = go(state, target.scene, target.spotId, now)
       out.moved = Boolean(r.ok)
@@ -476,12 +480,23 @@ export function autoCare(state, now = Date.now(), opts = {}) {
         out.log.push(target.minutes
           ? `她饿了，往${target.spot.name}去，走过去 ${target.minutes} 分钟。`
           : `她饿了，就在${target.spot.name}吃点。`)
+        // 同一个分区是瞬移，不用等 20 分钟——到了就真吃，别只写一句「吃点」
+        if (target.minutes === 0) {
+          const meal = eat(state, now)
+          if (meal.ok) {
+            out.log.push(`她饿了，${meal.message}`)
+            out.ate = { dish: meal.dish.name, price: meal.price }
+            life.careUntil = now + 100 * 60_000
+            return out
+          }
+        }
       }
       life.careUntil = now + 20 * 60_000
       return out
     }
   }
-  if (go) {
+  // 锁分区又没找到同分区的吃的：宁可饿着，也不跨分区跑回家
+  if (go && !locked) {
     const r = go(state, 'home', 'kitchen', now)
     out.moved = Boolean(r.ok)
     if (r.ok) out.log.push('她饿了，这个点外头没得吃，回家下挂面。')

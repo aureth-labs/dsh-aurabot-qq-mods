@@ -1,4 +1,4 @@
-# 安装与使用（town 0.10.21）
+# 安装与使用（town 0.10.26）
 
 ## 一句话
 
@@ -22,7 +22,7 @@
    curl -s 'http://127.0.0.1:3080/aurabot/api/ext/town/health'
    ```
 
-   返回 `{"ok":true,"source":"town","version":"0.10.23","city":"蓝汐小镇",...}` 即成功。
+   返回 `{"ok":true,"source":"town","version":"0.10.26","city":"蓝汐小镇",...}` 即成功。
 
 ## 面板
 
