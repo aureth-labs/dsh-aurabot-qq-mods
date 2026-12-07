@@ -680,13 +680,41 @@ console.log('\n=== 17. 身体和钱 ===')
     const out2 = autoCare(e2, at('2026-12-02T18:00:00+08:00'), { travel, routineFree: true })
     ok(out2.ate && out2.ate.price > 0, '在面馆饿了会自己点一碗')
 
-    // 上学时段不乱跑
+    // 上学时段会吃，但只在校内吃：以前一刀切直接 return，饿到 90 也不动（0.10.26 修）
     const e3 = defaultState()
-    e3.life = blankLife(at('2026-12-02T09:00:00+08:00'))
+    const schoolNoon = at('2026-12-02T09:00:00+08:00')
+    e3.life = blankLife(schoolNoon)
     e3.life.hunger = 90
     e3.she = { scene: 'school', spot: 'classroom', since: NOON, manualUntil: 0, trip: null }
-    const out3 = autoCare(e3, at('2026-12-02T09:00:00+08:00'), { travel, routineFree: false })
-    ok(!out3.moved && !out3.ate, '上学时段不会为了吃跑掉')
+    const out3 = autoCare(e3, schoolNoon, { travel, routineFree: false })
+    ok(out3.moved && e3.she.scene === 'school' && /食堂|超市/.test(out3.log[0] || ''), '上学时段饿了在校内找吃的，不跑出学校')
+    ok(out3.log.length > 0 && /吃/.test(out3.log[0]), `留了痕：${out3.log[0]}`)
+    ok(out3.ate && out3.ate.price > 0, '同分区不用走，到了当场就吃，不是只写一句')
+
+    // 已经站在二食堂：锁分区也得就地吃
+    const e3b = defaultState()
+    const schoolTen = at('2026-12-02T10:00:00+08:00')
+    e3b.life = blankLife(schoolTen)
+    e3b.life.hunger = 82
+    e3b.she = { scene: 'school', spot: 'canteen', since: NOON, manualUntil: 0, trip: null }
+    const out3b = autoCare(e3b, schoolTen, { travel, routineFree: false })
+    ok(out3b.ate && e3b.she.scene === 'school' && e3b.she.spot === 'canteen', '上课时人在食堂，会自己点饭，不用等自由时间')
+
+    // 锁分区但该分区没吃的：忍着，不跨区
+    const e3c = defaultState()
+    e3c.life = blankLife(schoolTen)
+    e3c.life.hunger = 82
+    e3c.she = { scene: 'park', spot: parkSpot.id, since: NOON, manualUntil: 0, trip: null }
+    const out3c = autoCare(e3c, schoolTen, { travel, routineFree: false })
+    ok(!out3c.moved && !out3c.ate && e3c.she.scene === 'park', '锁分区里没吃的就饿着，不会跑去别的区')
+
+    // 没到阈值：锁定也不动
+    const e3d = defaultState()
+    e3d.life = blankLife(schoolTen)
+    e3d.life.hunger = 30
+    e3d.she = { scene: 'school', spot: 'classroom', since: NOON, manualUntil: 0, trip: null }
+    const out3d = autoCare(e3d, schoolTen, { travel, routineFree: false })
+    ok(!out3d.moved && !out3d.ate, '上课时不饿就不动')
 
     // 不饿的时候不动
     const e4 = defaultState()
