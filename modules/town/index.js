@@ -54,7 +54,7 @@ import {
   parseModelChoice, formatModelChoice, isTownSystemChat, makeResolver, stillAvailable,
 } from './lib/model.js'
 
-const VERSION = '0.10.23'
+const VERSION = '0.10.24'
 const HOUR_LIMIT = 80      // 每小时最多让 NPC 说这么多句；超了就用本地台词
 
 /**
