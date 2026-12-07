@@ -32,7 +32,7 @@ import {
   autoCare, grantAllowance, grantMoney, START_MONEY, ALLOWANCE, MAX_GRANT, canEat,
 } from '../lib/life.js'
 import { dayKey } from '../lib/util.js'
-import { shouldInjectPerception } from '../index.js'
+import { shouldInjectPerception, ownerGoIntent } from '../index.js'
 import { parseModelChoice, formatModelChoice, stillAvailable, isTownSystemChat, makeResolver } from '../lib/model.js'
 
 let fail = 0
@@ -1331,6 +1331,36 @@ console.log('\n感知注入的会话边界')
   ok(shouldInjectPerception({ kind: 'system' }) === false, '系统会话不注入')
   ok(shouldInjectPerception(null) === false, '没有会话信息时不注入')
   ok(shouldInjectPerception({}) === true, '未标类型的会话按私聊处理')
+}
+
+// ------------------------------------------------------------------ 主人放行就动身
+// 12-07 真机 bug：她说「等下课我就去」，主人回「那过去吧」，她只回了句
+// 「走啦走啦」，模型没调 go_place，状态没变，地图自然不动。这里把这类
+// 指令做成模块侧硬动作，不接受「嘴上说去」。
+console.log('\n主人放行就动身')
+{
+  const now = Date.now()
+  const chatId = 'private:794397014'
+  const logs = [
+    { t: now - 90000, chatId, who: 'Maek', text: '那快点去食堂吃饭' },
+    { t: now - 80000, chatId, who: 'bot', text: '等下课我就去，王老师刚下课' },
+    { t: now - 70000, chatId, who: 'bot', text: '我刚从公园回来了' },
+    { t: now, chatId, who: 'Maek', text: '那过去吧' },
+  ]
+  const a = ownerGoIntent('那过去吧', logs, chatId, now)
+  ok(a && /二食堂/.test(a.place.name), '「那过去吧」接着刚才说好的地方走（二食堂）')
+
+  const b = ownerGoIntent('去二食堂', [], chatId, now)
+  ok(b && /二食堂/.test(b.place.name), '「去二食堂」直接认出目的地')
+
+  const c = ownerGoIntent('明天去二食堂', logs, chatId, now)
+  ok(c === null, '「明天去二食堂」不是现在动身')
+
+  const d = ownerGoIntent('你去过二食堂吗？', logs, chatId, now)
+  ok(d === null, '问句不会误触发移动')
+
+  const e = ownerGoIntent('那过去吧', [], 'group:612879567', now)
+  ok(e === null, '别的聊天接不到刚才那个地方')
 }
 
 // ------------------------------------------------------------------ 模型选择
