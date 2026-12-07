@@ -20,7 +20,7 @@
 import { SCENES, spotOf } from './scenes.js'
 import { npcById } from './npcs.js'
 import { bondOf } from './bond.js'
-import { describeTime } from './world.js'
+import { describeTime, lifeLine } from './world.js'
 import { clockOf } from './promises.js'
 import { askWithModel } from './model.js'
 
@@ -271,6 +271,109 @@ export async function weaveVisit({ api, card, state, now = Date.now(), hourLimit
     return parseWoven(textOf(out), card)
   } catch (error) {
     api.log && api.log.debug && api.log.debug('蓝汐小镇：现编这段没成 —— ' + (error && error.message ? error.message : error))
+    return null
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+// ---------------------------------------------------------------- 她自己拿主意
+//
+// 敲门、发消息、路边小事这类卡，原来挂在面板上等主人点「应下来」。
+// 12-07 真机：李爷爷敲门约 14:06 凉亭下棋，主人没点，卡片 12:19 过期，
+// 她 13:50 嘴上说「两点我出门去公园找李爷爷」，人却一直待在客厅。
+// 现在改成她自己按性格拿主意：读卡片、她的身体状态、今天经历过的事、
+// 跟对方熟不熟，选一个选项。主人主动约人／给钱／指地方仍然主人说了算。
+//
+// 跟 weaveVisit 一样：有超时（8 秒）、有预算、失败回落本地，世界照常转。
+
+const DECIDE_TIMEOUT = 8_000
+const DECIDE_HOUR_LIMIT = 12
+
+/** 决策预算键，跟现编台词分开——两件事各自 hourly 限额 */
+function decideBudgetOk(state, now) {
+  const d = new Date(now)
+  const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}-${d.getHours()}`
+  if (!state.decideBudget || state.decideBudget.hour !== key) state.decideBudget = { hour: key, n: 0 }
+  if (state.decideBudget.n >= DECIDE_HOUR_LIMIT) return false
+  state.decideBudget.n += 1
+  return true
+}
+
+/** 给她的决策现场：这件事是什么 + 她此刻的状态 + 今天经历过什么 */
+export function buildDecision(card, state, now = Date.now()) {
+  const t = describeTime(now)
+  const npc = card.npcId ? (npcById(card.npcId) || {}) : {}
+  const bond = card.npcId ? bondOf(state, card.npcId, now) : null
+  const scene = SCENES[(state.she || {}).scene] || {}
+  const spot = spotOf((state.she || {}).scene, (state.she || {}).spot)
+  const wallet = state.life && Number(state.life.wallet) ? Number(state.life.wallet) : null
+  const opts = (card.options || []).map((o, i) => ({ id: o.id || String(i + 1), label: o.label, i }))
+
+  const bits = [
+    `现在是${t.weekday}${t.part}${t.clock}，你在${scene.name || '家'}${spot ? '·' + spot.name : ''}。`,
+    card.npcName ? `${card.npcName}来了：${card.text}` : card.text,
+  ]
+  if (npc.persona) bits.push(`对方底细：${String(npc.persona)}`)
+  if (bond) bits.push(`你跟${card.npcName}的熟络程度：${bond.level}。`)
+  if (wallet != null) bits.push(`你身上有 ${wallet} 块。`)
+  const life = lifeLine(state, now)
+  if (life) bits.push(`今天你经历过：${life}`)
+
+  const system = [
+    '你在替一个姑娘做决定：蓝汐小镇里的她。她就是她自己——有脾气、有偏好、会挑人，不是谁叫她去她就去。',
+    '按她的性格、当下的状态、跟对方熟不熟、今天经历过什么，从下面的选项里挑一个最像她会做的。',
+    '不必总做好人：不想去就推掉，累了就歇着，跟不熟的人可以客气地拒绝，跟熟人才随和。',
+    '这是她自己的决定，不是替主人决定的——不要猜主人想让她选哪个。',
+    '只输出所选选项的 id（原样照抄，比如 open / a / 2），不要解释，不要代码块，不要多余的字。',
+  ].join('\n')
+
+  const optionsText = opts.map((o) => `${o.id}. ${o.label}`).join('\n')
+  return { system, text: bits.join('\n') + `\n\n现在有这些选择：\n${optionsText}\n你选哪个？只回那个 id。` }
+}
+
+/** 从模型输出里认出选了哪个 id；认不出返回 null */
+export function parseDecision(raw, card) {
+  const s = String(raw == null ? '' : raw).trim()
+  if (!s) return null
+  const opts = (card.options || []).map((o, i) => ({ id: o.id || String(i + 1), i }))
+  if (!opts.length) return null
+  // 先整体精确匹配（含前面的序号「1. open」这种）
+  for (const o of opts) {
+    if (s === o.id || s === String(o.i + 1)) return o.id
+    if (new RegExp(`^(?:${o.i + 1}[.、)]?\\s*)?${o.id}$`, 'i').test(s)) return o.id
+  }
+  // 再找模型夹在句子里的 id，长 id 优先，避免 a 命中 advanced
+  const sorted = opts.slice().sort((x, y) => String(y.id).length - String(x.id).length)
+  for (const o of sorted) {
+    if (new RegExp(`(^|[^a-z0-9_])${o.id}([^a-z0-9_]|$)`, 'i').test(s)) return o.id
+  }
+  return null
+}
+
+/**
+ * 让她自己拿主意。成功返回选中的 option id，失败返回 null（调用方回落本地）。
+ */
+export async function decideForHer({ api, card, state, now = Date.now(), resolveModel = null }) {
+  if (!api || typeof api.ask !== 'function') return null
+  if (!card || !Array.isArray(card.options) || card.options.length < 2) return null
+  if (!decideBudgetOk(state, now)) return null
+
+  const { system, text } = buildDecision(card, state, now)
+  let timer = null
+  try {
+    const out = await Promise.race([
+      resolveModel ? askWithModel(api, resolveModel, { system, text, maxTokens: 24 })
+        : api.ask({ system, text, maxTokens: 24 }),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), DECIDE_TIMEOUT)
+        if (timer.unref) timer.unref()
+      }),
+    ])
+    if (out == null) return null
+    return parseDecision(textOf(out), card)
+  } catch (error) {
+    api.log && api.log.debug && api.log.debug('蓝汐小镇：她自己拿主意没成 —— ' + (error && error.message ? error.message : error))
     return null
   } finally {
     if (timer) clearTimeout(timer)

@@ -1375,7 +1375,9 @@ cv.addEventListener('click', async (e) => {
     const d = (x - cx) ** 2 + (y - cy) ** 2
     if (d < bestD) { bestD = d; best = s }
   }
-  if (best && bestD < (40 * dpr) ** 2) {
+  // 提示语承诺"点地上的位置就能把她挪过去"，那就点哪都走到最近的地点。
+  // 原先限制必须落在地点 40px 内，点两栋房子之间的空白会静默失败——看着像功能坏了。
+  if (best) {
     await api('./move', { scene: view, spot: best.id })
     await load()
   }

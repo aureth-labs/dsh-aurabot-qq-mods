@@ -14,6 +14,7 @@ return function Panel({ toast, settings, save }) {
   const [models, setModels] = useState(null)
   const [savingModel, setSavingModel] = useState(false)
   const [toggleDraft, setToggleDraft] = useState(null)
+  const [whitelistDraft, setWhitelistDraft] = useState(null)
   const [openToggles, setOpenToggles] = useState(false)
   const [openModel, setOpenModel] = useState(false)
 
@@ -64,6 +65,24 @@ return function Panel({ toast, settings, save }) {
     }
   }
 
+  // 白名单：名单外的 QQ 会话不读世界、不出现小镇工具；主人始终放行。
+  // 写 QQ 号（按私聊算）、private:QQ号 或 group:群号，逗号/空格/换行分隔。
+  const whitelistValue = whitelistDraft !== null ? whitelistDraft : String((settings && settings.chatWhitelist) || '')
+  const saveWhitelist = async (value) => {
+    const text = String(value || '').trim()
+    setWhitelistDraft(text)
+    if (!save) {
+      if (toast) toast('这个面板版本不支持保存白名单')
+      return
+    }
+    try {
+      await save({ chatWhitelist: text })
+      if (toast) toast(text ? '聊天白名单已保存' : '白名单已清空：只有主人能参与小镇')
+    } catch (e) {
+      if (toast) toast('没存上：' + (e && e.message ? e.message : '未知错误'))
+    }
+  }
+
   const toggleValue = (key) => {
     if (toggleDraft && Object.prototype.hasOwnProperty.call(toggleDraft, key)) return toggleDraft[key]
     return !settings || settings[key] === undefined ? true : Boolean(settings[key])
@@ -108,7 +127,38 @@ return function Panel({ toast, settings, save }) {
           h('div', { className: 'ab-note ab-muted', style: { fontSize: '10.5px', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, t.hint)
         ),
         h(ui.Switch, { on: toggleValue(t.key), onChange: (v) => onToggle(t.key, v) })
-      )))
+      ))),
+      h('div', {
+        key: 'whitelist',
+        style: { marginTop: '10px', paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,.08)' },
+      },
+        h('div', { style: { fontSize: '12px', fontWeight: 600, marginBottom: '4px' } }, '聊天白名单'),
+        h('div', { className: 'ab-note ab-muted', style: { fontSize: '10.5px', marginBottom: '6px' } },
+          '只有名单里的 QQ 会话和主人能读世界、用小镇工具；名单外的完全不参与。写 QQ 号（按私聊算）、private:QQ号 或 group:群号，逗号/空格/换行分隔。留空 = 只有主人。'
+        ),
+        h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+          h('input', {
+            type: 'text',
+            value: whitelistValue,
+            placeholder: '例如 794397014, private:123456, group:789012',
+            onInput: (e) => setWhitelistDraft(e.target.value),
+            onBlur: (e) => saveWhitelist(e.target.value),
+            onKeyDown: (e) => {
+              if (e.key === 'Enter') { e.preventDefault(); saveWhitelist(e.target.value) }
+            },
+            style: {
+              flex: 1, minWidth: 0, padding: '6px 8px', borderRadius: '6px',
+              border: '1px solid rgba(255,255,255,.14)', background: 'rgba(255,255,255,.04)',
+              color: 'inherit', fontSize: '12px',
+            },
+          }),
+          h('button', {
+            type: 'button',
+            onClick: () => saveWhitelist(whitelistValue),
+            style: { padding: '6px 10px', fontSize: '12px', cursor: 'pointer' },
+          }, '保存')
+        )
+      )
     ]),
 
     foldCard('蓝汐小镇用的模型', openModel, () => setOpenModel((v) => !v), [
