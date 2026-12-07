@@ -30,7 +30,7 @@ const DEFAULT_CFG = { enabled: true, autoHeal: true, checkMinutes: 10, hubFile: 
 export default {
   id: 'douyin-vision',
   name: '抖音可见画面',
-  version: '1.1.1',
+  version: '1.1.2',
   api: 1,
   description: '让她真看见抖音画面：后台轮次能带截图（插件升级后自动补回），截图张数在抖音面板里调。',
   defaults: { ...DEFAULT_CFG },
@@ -218,6 +218,54 @@ export default {
     api.route('/douyin-vision/reveal', async (req) => {
       const body = (await api.core.http.body(req).catch(() => ({}))) || {}
       return reveal(String(body.which || 'hub'))
+    })
+
+    // ── 工具：让她能自己去看一眼抖音私信 ──────────────────────────────
+    // 刷抖音模块把实例（含 checkOwnerDms）挂在 setup 的返回值上，api.use('douyin') 拿到的就是它。
+    // 这条能力放在我们自己的模块里，刷抖音模块升级/被替换都不会把她的工具冲掉。
+    const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms))
+
+    const dmLine = (r) => {
+      if (!r || typeof r !== 'object') return '去看了抖音私信，没拿到结果'
+      if (r.ok === false) return String(r.message || '这次没看成')
+      const n = Number(r.replied) || 0
+      return n ? `抖音私信看过了，回了 ${n} 条` : '抖音私信看过了，没有新消息'
+    }
+
+    api.tool(({ chat, level }) => {
+      if (level !== 'full') return [] // 只给主人私聊，群里和别人不给
+      if (!api.use('douyin')?.checkOwnerDms) return [] // 刷抖音模块没在跑
+      if (!api.config()?.douyin?.enabled) return []
+      return [
+        api.defineTool({
+          name: 'douyin_check_dm',
+          description:
+            '主动去抖音私信里看一眼主人发来了什么（图片、分享的视频都在里面），有新的就顺手回。' +
+            '主人说「你去看看私信」「我刚发了你没回」「抖音那边有没有发消息」时用；你自己想起来也能看。' +
+            '会真的开浏览器、翻消息、看图，要几十秒到一两分钟。',
+          properties: {},
+          execute: async () => {
+            const mod = api.use('douyin')
+            if (!mod?.checkOwnerDms) return { ok: false, message: '刷抖音模块没在跑' }
+            if (!api.config()?.douyin?.enabled) return { ok: false, message: '抖音没打开' }
+            log.info('[douyin-vision] 她主动去看抖音私信')
+            const task = Promise.resolve().then(() => mod.checkOwnerDms('主人要求'))
+            // 先给快答：忙锁、浏览器起不来这类几秒内就有结论；真开始翻消息和画面就走后台
+            const quick = await Promise.race([task, sleep(3000).then(() => undefined)])
+            if (quick !== undefined) {
+              return { ok: quick?.ok !== false, message: dmLine(quick), ...(quick || {}) }
+            }
+            task
+              .then((r) => {
+                const line = dmLine(r)
+                log.info('[douyin-vision] 私信用工具看完：', line)
+                Promise.resolve(api.send?.(chat.chatId, line)).catch(() => {})
+              })
+              .catch((error) => log.warn('[douyin-vision] 私信没看完：', String(error?.message || error)))
+            return { ok: true, message: '我去抖音私信里看了，正在翻消息和画面，看完告诉你' }
+          },
+        }),
+      ]
     })
 
     return { state, heal: () => runHeal('手动'), healPanel: () => runHealPanel('手动'), probe }
