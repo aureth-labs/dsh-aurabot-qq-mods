@@ -5,8 +5,8 @@
  * 好处是「现在几点」永远跟窗外一致，不需要单独的世界时钟，也不会跑偏。
  *
  * 一天的结构（工作日）：
- *   00-07 睡 → 07-08 起床 → 08-12 上学 → 12:00 放学回家 → 12:20-23:00 她自己的时间 → 23-24 睡
- * 「她自己的时间」这一段不强制挪位置：她爱待哪儿待哪儿。
+ *   00-07 睡 → 07-08 起床 → 08-12 上学 → 12:00 放学解锁 → 12:00-23:00 她自己的时间 → 23-24 睡
+ * 「她自己的时间」不强制挪位置：放学那一刻只解锁，不拉回家，她爱待哪儿待哪儿。
  * 只有睡觉和上学是硬锚点——不然凌晨三点她还在江堤站着，看着不对劲。
  *
  * v0.5.0 城市：
@@ -23,14 +23,20 @@ import { line as promiseLine } from './promises.js'
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
 
-/** 工作日的作息：hour → { scene, spot, label } */
+/**
+ * 工作日的作息：hour → { scene, spot, label }
+ *
+ * 上学时段只锚「学院」这个大区（scene），不钉具体地点：
+ * 到点把她送到学院，之后教室、操场、图书馆、食堂她自己选，想去哪去哪。
+ * 放学（12:00）只解锁，不拉回家：她当时在哪就留在哪，之后去哪儿全由她自己定。
+ * 作息格是「到点该在哪」，不是「每分钟必须在哪」——归位只在跨格那一刻发生（见 tick）。
+ */
 const WEEKDAY_ROUTINE = [
   { from: 0, to: 7, scene: 'home', spot: 'room', label: '在睡觉' },
   { from: 7, to: 7.8, scene: 'home', spot: 'room', label: '刚醒，还没起来' },
   { from: 7.8, to: 8, scene: 'home', spot: 'living', label: '收拾一下准备出门' },
-  { from: 8, to: 12, scene: 'school', spot: 'classroom', label: '在学校' },
-  { from: 12, to: 12.34, scene: 'home', spot: 'living', label: '放学回家' },
-  { from: 12.34, to: 23, scene: '', spot: '', label: '自己的时间', free: true },
+  { from: 8, to: 12, scene: 'school', spot: 'classroom', label: '上学时间', atSchool: true },
+  { from: 12, to: 23, scene: '', spot: '', label: '放学了，自己的时间', free: true },
   { from: 23, to: 24, scene: 'home', spot: 'room', label: '准备睡了' },
 ]
 
@@ -161,28 +167,40 @@ export function tick(state, now = Date.now(), followRoutine = true) {
   }
 
   const slot = routineAt(date)
-  // 只有「刚从非自由时段跨进自由时段」这一个瞬间才放学回家。
-  // 不加这个判断，她自由时间去学校附近吃东西，下一跳就会被拽回家——
-  // 然后她又出门吃，一分钟来回一次，永远吃不上饭。
   const slotKey = slot ? `${slot.from}|${slot.to}` : ''
   const oldKey = String(state.slotKey || '')
-  // 上一跳还在「上学」那一段，这一跳进了自由时间——这才叫放学。
-  // 只是「现在是自由时间」不够：她自由时间跑去学院吃饭，也会被算成放学。
-  const enteredFree = slot && slot.free && slotKey !== oldKey && oldKey.startsWith('8|12')
-  if (followRoutine && slot && now > Number(prev.manualUntil || 0)) {
-    // 从「在上学」跨进「自己的时间」：先把她带回家。
-    if (enteredFree && prev.scene === 'school') {
-      const p = spotOf('home', 'living')
-      state.she = { ...prev, scene: 'home', spot: 'living', since: now, manualUntil: 0, trip: null }
-      changes.push({ at: now, text: `放学回家：家 · ${p ? p.name : '客厅'}` })
+  // 跨格 = 这一跳刚踏进新的作息格。归位只在这一刻发生。
+  // 上一版的毛病：只要当前格不是自由时间，就每分钟检查「人是不是在锚点」，
+  // 不在就硬拽回去——于是上学四小时被钉死在教室，课间去操场、去食堂
+  // 都会在下一分钟被拉回，主人放行也只能撑五分钟。
+  const crossed = slotKey !== oldKey
+  // 放学（8|12 → 自由时段）只解锁，不回家：那一跳什么都不做，她留在原地，
+  // 之后去哪儿由她自己用 go_place 定。硬拉回家会造成「出门吃口东西→下一跳被
+  // 拽回→再出门」的一分钟来回，永远吃不上饭。
+  const atSchool = Boolean(slot && slot.atSchool)
+  // 主人放行/她自己说要走会设 manualUntil。保护期内不认下这个新格，
+  // 等保护期结束那一跳再补归位——否则放行刚好跨格时会永久错过归位，
+  // 人就一直留在放行地点，直到下一次跨格。
+  const held = followRoutine && slot && now <= Number(prev.manualUntil || 0)
+  if (followRoutine && slot && !held) {
+    if (atSchool) {
+      // 上学时段只管「人在不在学院」，不管具体地点。
+      // 8 点还没到学院 → 送到学院教室；已经在学院了 → 她爱待哪个地点待哪个，
+      // 教室、操场、图书馆、食堂都随她，绝不因为不在教室就把她拽回来。
+      if (crossed && prev.scene !== 'school') {
+        const p = spotOf('school', slot.spot)
+        state.she = { ...prev, scene: 'school', spot: slot.spot, since: now, manualUntil: 0, trip: null }
+        changes.push({ at: now, text: `${slot.label}：学院 · ${p ? p.name : slot.spot}` })
+      }
     } else if (!slot.free && (prev.scene !== slot.scene || prev.spot !== slot.spot)) {
+      // 睡觉这类硬锚点：照旧每跳兜底归位。放学后是自由格，不在这里，她留在原地。
       state.she = { ...prev, scene: slot.scene, spot: slot.spot, since: now, manualUntil: 0, trip: null }
       const s = SCENES[slot.scene]
       const p = spotOf(slot.scene, slot.spot)
       changes.push({ at: now, text: `${slot.label}：${s ? s.name : slot.scene} · ${p ? p.name : slot.spot}` })
     }
+    state.slotKey = slotKey
   }
-  state.slotKey = slotKey
   state.lastTick = now
   for (const c of changes) pushLog(state, c.text, c.at)
   return changes
@@ -527,6 +545,8 @@ export function snapshot(state, now = Date.now(), opts = {}) {
 
   if (slot && slot.free) {
     lines.push('这个点是你自己的时间——想待在原地就待着，想出去就用 go_place。')
+  } else if (slot && slot.atSchool) {
+    lines.push('这个点你在学院上学——教室、操场、图书馆、食堂、走廊都由你自己选，想去哪个地点就用 go_place，别跑出学院。')
   } else if (slot && slot.label) {
     lines.push(`这个点你本来在做：${slot.label}。`)
   }
