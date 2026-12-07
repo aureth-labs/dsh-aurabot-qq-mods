@@ -1,0 +1,22 @@
+{
+  "id": "book-club",
+  "name": "读书会",
+  "version": "1.0.0",
+  "description": "给她一个书架：读真书、引原文、记读到哪，聊书不再凭印象敷衍",
+  "category": "tool",
+  "tags": [
+    "读书",
+    "书籍",
+    "阅读",
+    "讨论"
+  ],
+  "author": "Aya",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": [
+    "filesystem",
+    "network"
+  ]
+}
