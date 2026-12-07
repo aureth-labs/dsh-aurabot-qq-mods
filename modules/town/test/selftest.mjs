@@ -17,7 +17,7 @@ import { applyCity, findSpotAnywhere, placesOf } from '../lib/scenes.js'
 import { weatherAt, KINDS } from '../lib/weather.js'
 import { EVENTS, pickEvent, startEvent, chooseEvent, expireEvent } from '../lib/events.js'
 import { planVisit, startVisit, expireVisit, visitGate, DAY_MAX as VISIT_MAX } from '../lib/visits.js'
-import { effectOf, parseWoven, buildWoven } from '../lib/weave.js'
+import { effectOf, parseWoven, buildWoven, buildDecision, parseDecision } from '../lib/weave.js'
 import {
   add as addPromise, run as runPromises, whenOf, line as promiseLine, list as promiseList, declinesReply,
   openPromises, MAX_OPEN, GRACE, LEAD,
@@ -32,7 +32,7 @@ import {
   autoCare, grantAllowance, grantMoney, START_MONEY, ALLOWANCE, MAX_GRANT, canEat,
 } from '../lib/life.js'
 import { dayKey } from '../lib/util.js'
-import { shouldInjectPerception, ownerGoIntent, selfGoIntent } from '../index.js'
+import { shouldInjectPerception, isWorldChatAllowed, parseChatWhitelist, townWorldRules, ownerGoIntent, selfGoIntent } from '../index.js'
 import { parseModelChoice, formatModelChoice, stillAvailable, isTownSystemChat, makeResolver } from '../lib/model.js'
 
 let fail = 0
@@ -134,8 +134,8 @@ console.log('=== 4. 她的一天（工作日，按真实 60 秒一跳模拟） =
   console.log('    ' + [...marks].map(([h, v]) => `${h}:30 ${v}`).join(' → '))
   const at = (h) => marks.get(h) || ''
   ok(at('08').includes('学院'), '8:30 在学院')
-  ok(at('12').includes('松园'), '12:30 已经回家（松园）')
-  ok(at('15').includes('松园'), '15:30 待在家（她自己的时间，不乱跑）')
+  ok(at('12').includes('学院'), '12:30 放学不强制回家，仍留在学院')
+  ok(at('15').includes('学院'), '15:30 没人移动她，就待在原地（自由时间不乱跑）')
   ok(at('23').includes('房间'), '23:30 在房间准备睡')
 }
 
@@ -264,7 +264,7 @@ console.log('=== 9. 日记 ===')
   const t = new Date(2026, 11, 1, 22, 10, 0).getTime()
   s.log.unshift({ at: t - 3600_000, text: '你跟张奶奶说「奶奶好」，张奶奶：吃了没？', kind: 'talk' })
   s.log.unshift({ at: t - 1800_000, text: '【长椅底下的纸箱】纸箱里是三只小猫。', kind: 'event' })
-  s.log.unshift({ at: t - 600_000, text: '放学回家：家 · 客厅', kind: 'move' })
+  s.log.unshift({ at: t - 600_000, text: '自己走回家：家 · 客厅', kind: 'move' })
   const w = weatherAt(t)
   const text = localDiary({ state: s, now: t, weather: w })
   ok(text.length > 20, `兜底日记不为空（${text.length} 字）：${text.slice(0, 30)}…`)
@@ -331,10 +331,94 @@ console.log('=== 12. NPC 提示词与清洗 ===')
 
 console.log('=== 13. 时间描述 ===')
 {
+  const at = (s) => new Date(s).getTime()
   const t = describeTime(new Date(2026, 11, 5, 9, 5, 0).getTime())
   ok(t.weekday === '周六' && t.weekend === true && t.clock === '09:05', '周六 09:05 识别正确')
   ok(routineAt(new Date(2026, 11, 5, 10, 0, 0)).free === true, '周六上午 10 点是自由时间')
   ok(routineAt(new Date(2026, 11, 1, 9, 0, 0)).free === undefined, '工作日 9 点不是自由时间（在上学）')
+
+  // 上学时段只锚学院，不钉具体地点
+  const schoolSlot = routineAt(new Date(at('2026-12-02T10:30:00+08:00')))
+  ok(schoolSlot && schoolSlot.scene === 'school' && schoolSlot.atSchool === true, '上学时段标记为 atSchool，只锚学院')
+  ok(schoolSlot && schoolSlot.from === 8 && schoolSlot.to === 12, '上学时段仍是 8-12 一整格')
+
+  // 提示词要告诉她地点自己选，而不是「本来在做 X」
+  {
+    const t = at('2026-12-02T10:30:00+08:00')
+    const s = defaultState()
+    s.life = blankLife(t)
+    s.she = { scene: 'school', spot: 'classroom', since: t, manualUntil: 0, trip: null }
+    const snap = snapshot(s, t)
+    ok(/教室、操场、图书馆/.test(snap) && /go_place/.test(snap), '上学提示词说地点自己选')
+    ok(!/本来在做/.test(snap), '上学时段不再说「本来在做」')
+  }
+}
+
+console.log('=== 13b. 上学只锚学院、地点自由 ===')
+{
+  const at = (s) => new Date(s).getTime()
+  // 已经在学院：不管她在教室、操场、图书馆还是食堂，都不被拽回
+  for (const spot of ['playground', 'library', 'canteen', 'corridor']) {
+    const t = at('2026-12-02T10:00:00+08:00')
+    const s = defaultState()
+    s.life = blankLife(t)
+    s.she = { scene: 'school', spot, since: t, manualUntil: 0, trip: null }
+    s.slotKey = '8|12'
+    tick(s, t + 60_000, true)
+    ok(s.she.scene === 'school' && s.she.spot === spot, `上学时段在${spot}不会被拉回教室`)
+  }
+
+  // 8 点从家到点：送到学院（教室）
+  {
+    const t = at('2026-12-02T08:01:00+08:00')
+    const s = defaultState()
+    s.life = blankLife(t)
+    s.she = { scene: 'home', spot: 'living', since: t, manualUntil: 0, trip: null }
+    s.slotKey = '7.8|8'
+    tick(s, t, true)
+    ok(s.she.scene === 'school' && s.she.spot === 'classroom', '8 点从家送到学院教室')
+  }
+
+  // 已在学院时跨格（从家里格进上学格但人已在学院）：不强行挪动她
+  {
+    const t = at('2026-12-02T08:01:00+08:00')
+    const s = defaultState()
+    s.life = blankLife(t)
+    s.she = { scene: 'school', spot: 'playground', since: t, manualUntil: 0, trip: null }
+    s.slotKey = '7.8|8'
+    tick(s, t, true)
+    ok(s.she.scene === 'school' && s.she.spot === 'playground', '跨进上学格时人已在学院，地点不动')
+  }
+
+  // 放学只解锁，不强制回家
+  const t3 = at('2026-12-02T12:21:00+08:00')
+  const s3 = defaultState()
+  s3.life = blankLife(t3)
+  s3.she = { scene: 'school', spot: 'playground', since: t3, manualUntil: 0, trip: null }
+  s3.slotKey = '8|12'
+  tick(s3, t3, true)
+  ok(s3.she.scene === 'school' && s3.she.spot === 'playground', '放学跨进自由时间不回家，留在原地')
+
+  // 放学后她自己选去哪儿：从学院走到别处，不被拽回
+  {
+    const t = at('2026-12-02T12:30:00+08:00')
+    const s = defaultState()
+    s.life = blankLife(t)
+    s.she = { scene: 'school', spot: 'playground', since: t, manualUntil: 0, trip: null }
+    s.slotKey = '12|23'
+    travel(s, 'park', 'lake', t)
+    tick(s, t + 20 * 60_000, true)
+    ok(s.she.scene === 'park', '放学后自己走到公园，不会被拉回家')
+  }
+
+  // 睡觉是硬锚点：夜里乱跑仍每分钟兜底归位
+  const t4 = at('2026-12-02T01:00:00+08:00')
+  const s5 = defaultState()
+  s5.life = blankLife(t4)
+  s5.she = { scene: 'school', spot: 'playground', since: t4, manualUntil: 0, trip: null }
+  s5.slotKey = '0|7'
+  tick(s5, t4, true)
+  ok(s5.she.scene === 'home' && s5.she.spot === 'room', '睡觉时段仍是硬锚点，会归位回家')
 }
 
 console.log('=== 14. 居民：世界能长人 ===')
@@ -752,14 +836,14 @@ console.log('\n=== 17. 身体和钱 ===')
     ok(/饿/.test(snap), '每轮开头那段会提到她饿了')
 
 
-    // 自由时间去学校附近吃东西，不该被「放学回家」拽回来（v0.8 修过的 bug）
+    // 放学时段想去学校附近吃东西，来去自由，不会被拽回家
     {
       const t0 = at('2026-12-02T12:00:00+08:00')
       const s7 = defaultState()
       s7.life = blankLife(t0)
       s7.she = { scene: 'home', spot: 'living', since: t0, manualUntil: 0, trip: null }
-      tick(s7, t0, true)                     // 跨进自由时间：放学回家
-      ok(s7.she.spot === 'living', '12:00 放学回家')
+      tick(s7, t0, true)                     // 跨进自由时间：不强制挪动
+      ok(s7.she.spot === 'living', '12:00 放学只解锁，人在原地不动')
       const t5 = t0 + 40 * 60_000             // 12:40，已经是他自己的时间了
       tick(s7, t5, true)
       travel(s7, 'school', 'campus-mart', t5)
@@ -767,7 +851,7 @@ console.log('\n=== 17. 身体和钱 ===')
       tick(s7, t5 + 10 * 60_000, true)        // 12:50 到了
       ok(s7.she.scene === 'school', `12:50 到了学院（实际在 ${s7.she.scene}）`)
       tick(s7, t5 + 20 * 60_000, true)        // 再来一跳，不该被拽回家
-      ok(s7.she.scene === 'school', '在学院待着，不会被「放学回家」拽走')
+      ok(s7.she.scene === 'school', '在学院待着，放学时段不会被拽走')
     }
 
     // 一天只在外头吃一顿，第二顿回家
@@ -1361,6 +1445,46 @@ console.log('\n感知注入的会话边界')
   ok(shouldInjectPerception({}) === true, '未标类型的会话按私聊处理')
 }
 
+// ------------------------------------------------------------------ 聊天白名单
+// 名单外的 QQ 会话对世界完全透明：不注入快照、不注册工具。主人始终放行。
+// 名单里的其他人可读快照、用普通工具；花钱/改世界仍由工具内部的主人校验拦着。
+console.log('\n聊天白名单')
+{
+  const isOwner = (uid) => uid === '313783182'
+  const opts = (whitelist) => ({ whitelist, isOwner })
+  const priv = (uid) => ({ kind: 'private', chatId: `private:${uid}`, userId: uid })
+  const group = (id) => ({ kind: 'group', chatId: `group:${id}`, userId: '313783182' })
+
+  const parsed = parseChatWhitelist(' 794397014，private:123 group:456\n 999 ')
+  ok(parsed.has('private:794397014'), '白名单：纯数字按私聊算')
+  ok(parsed.has('private:123'), '白名单：认 private:QQ号')
+  ok(parsed.has('group:456'), '白名单：认 group:群号')
+  ok(parsed.has('private:999'), '白名单：换行也能分隔')
+  ok(parseChatWhitelist('').size === 0, '白名单：空串为空集')
+  ok(parseChatWhitelist('123,PRIVATE:456').has('private:456'), '白名单：大小写不敏感')
+
+  ok(isWorldChatAllowed(priv('313783182'), opts('')) === true, '主人私聊：空名单也放行')
+  ok(isWorldChatAllowed(priv('794397014'), opts('')) === false, '非主人私聊：空名单不参与')
+  ok(isWorldChatAllowed(priv('794397014'), opts('794397014')) === true, '白名单私聊：纯数字生效')
+  ok(isWorldChatAllowed(priv('794397014'), opts('private:794397014')) === true, '白名单私聊：完整 chatId 生效')
+  ok(isWorldChatAllowed(priv('794397014'), opts('group:794397014')) === false, '写成群号不会误放行私聊')
+  ok(isWorldChatAllowed({ kind: 'private', chatId: 'private:794397014' }, opts('794397014')) === true, '没有 userId 也能按 chatId 认出')
+
+  ok(isWorldChatAllowed(group('612879567'), opts('')) === false, '群聊：空名单不参与（哪怕发话的是主人）')
+  ok(isWorldChatAllowed(group('612879567'), opts('612879567')) === false, '群聊：只写数字不放行')
+  ok(isWorldChatAllowed(group('612879567'), opts('group:612879567')) === true, '群聊：显式列群号才放行')
+  ok(isWorldChatAllowed({ kind: 'system', chatId: 'system:town-npc:xiaoman' }, opts('system:town-npc:xiaoman')) === false, '系统会话：进了名单也不参与')
+
+  ok(shouldInjectPerception(priv('794397014'), opts('')) === false, '注入钩子：名单外不注入')
+  ok(shouldInjectPerception(priv('794397014'), opts('794397014')) === true, '注入钩子：名单内注入')
+  ok(shouldInjectPerception(group('612879567'), opts('group:612879567')) === true, '注入钩子：白名单群显式放行')
+
+  // 世界人设从全局 api.rule 挪到白名单注入；这两条保证人设本身还在。
+  ok(townWorldRules(null).length > 0, '小镇人设：小城版本有内容')
+  ok(townWorldRules(null).some((s) => s.includes('蓝汐小镇')), '小镇人设：写明世界是蓝汐小镇')
+  ok(townWorldRules({ name: '测试城', walks: [{}] }).some((s) => s.includes('测试城')), '小镇人设：大城版本用城市名')
+}
+
 // ------------------------------------------------------------------ 主人放行就动身
 // 12-07 真机 bug：她说「等下课我就去」，主人回「那过去吧」，她只回了句
 // 「走啦走啦」，模型没调 go_place，状态没变，地图自然不动。这里把这类
@@ -1415,6 +1539,51 @@ console.log('\n她自己说要走就动身')
 
   const f = selfGoIntent('是去操场上体育课吗？', [], chatId, now)
   ok(f === null, '问句不会误触发')
+
+  // 12-07 14:18 真机：李爷爷敲门约 14:06 凉亭下棋，她私聊回
+  // 「两点我出门去公园找李爷爷，回来给你汇报战况」，却一直待在客厅。
+  // 原来 SELF_GO_RE 不认「出门」，这里补上——嘴上说了要去就得动身。
+  const g = selfGoIntent('两点我出门去公园找李爷爷，回来给你汇报战况', [], chatId, now)
+  ok(g && g.place.scene === 'park', '「我出门去公园找李爷爷」认出公园，动身')
+
+  const h = selfGoIntent('我出门去公园找李爷爷', [], chatId, now)
+  ok(h && h.place.scene === 'park', '「我出门去公园」也认出目的地')
+
+  const i = selfGoIntent('明天我出门去公园找李爷爷', [], chatId, now)
+  ok(i === null, '「明天出门去公园」仍是未来时，不动身')
+
+  const j = selfGoIntent('我刚从公园出门回来了', [], chatId, now)
+  ok(j === null, '带「出门」的过去时不会误触发')
+}
+
+// ------------------------------------------------------------------ 她自己拿主意
+// 12-07 14:18：敲门/消息/小事卡不再等主人点，由她按性格自己选一个。
+console.log('\n她自己拿主意')
+{
+  const now = Date.now()
+  const card = {
+    npcName: '李爷爷', npcId: 'liyeye', kind: 'knock',
+    text: '「14:06 我在公园凉亭摆棋，来杀两盘？」',
+    options: [
+      { id: 'yes', label: '应下来', result: '你应了。', bond: 2 },
+      { id: 'no', label: '说不会下', result: '你说不会下。', bond: 0 },
+    ],
+  }
+  const st = defaultState()
+  st.life = blankLife(now)
+  const d = buildDecision(card, st, now)
+  ok(d.system.includes('她自己') && d.system.includes('不要猜主人'), '提示词强调这是她自己决定')
+  ok(d.text.includes('李爷爷') && d.text.includes('摆棋'), '决策现场带上了对方和事件')
+  ok(d.text.includes('选择') && d.text.includes('应下来') && d.text.includes('说不会下'), '两个选项都在现场里')
+
+  ok(parseDecision('yes', card) === 'yes', '回 id 认得出')
+  ok(parseDecision('2', card) === 'no', '回序号认得出')
+  ok(parseDecision('1. yes', card) === 'yes', '回「序号. id」认得出')
+  ok(parseDecision('我想想…选 no 吧', card) === 'no', '夹在句子里的 id 也认得出')
+  ok(parseDecision('随便', card) === null, '认不出 → 回落本地')
+
+  const long = { options: [{ id: 'a', label: '一' }, { id: 'advanced', label: '二' }] }
+  ok(parseDecision('advanced', long) === 'advanced', '长 id 不被短 id 误伤')
 }
 
 // ------------------------------------------------------------------ 模型选择
