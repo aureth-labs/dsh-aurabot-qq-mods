@@ -1,9 +1,10 @@
     // [douyin-vision] panel start
-// 抖音「画面」：刷视频 / 分享视频各截几张，以及就地试拍。抖音模块的 panel.js 走的是模块列表页，
-// 这里放在内容平台 → 抖音这一页，主人调起来顺手。删改时连 marker 一起改，douyin-vision 模块靠它判断在不在。
+// 抖音「画面」：刷视频 / 分享视频各截几张、隔几秒截一张（都自由填），以及「让她看一个视频」。
+// 抖音模块的 panel.js 走的是模块列表页，这里放在内容平台 → 抖音这一页，主人调起来顺手。
+// 删改时连 marker 一起改，douyin-vision 模块靠它判断在不在。
 // [douyin-vision] 组件请勿改名：DouyinVision
 function DouyinVision({ draft, setDraft, toast }) {
-  const [shot, setShot] = React.useState(null)
+  const [probe, setProbe] = React.useState(null)
   const [busy, setBusy] = React.useState('')
   const [info, setInfo] = React.useState(null)
   React.useEffect(() => {
@@ -31,43 +32,58 @@ function DouyinVision({ draft, setDraft, toast }) {
       h(Btn, { small: true, disabled: !p, onClick: () => openPath(which) }, '打开')))
   const read = (k, dflt) => { const v = Number(getPath(draft, 'ext.douyin.' + k)); return Number.isFinite(v) ? v : dflt }
   const write = (k, v) => setDraft(setPath(draft, 'ext.douyin.' + k, v))
-  const SHOT_PICKS = [0, 3, 5, 7]
-  const pickRow = (k, label, hint, options, dflt) => h(Row, { label, hint },
-    h('select', {
-      className: 'ab-input sm', style: { width: 132 },
-      value: String(read(k, dflt)),
-      onChange: (e) => {
-        const n = Number(e.target.value)
-        if (Number.isFinite(n)) write(k, n)
-      },
-    }, options.map((o) => h('option', { key: o.value, value: String(o.value) }, o.label))))
-  const tryShot = async () => {
+  // 张数、秒数都自己填：打字的时候不夹（免得 1 打完想打成 12 被弹回去），失焦时再夹回合法范围
+  const numRow = (k, label, hint, dflt, lo, hi, unit) => h(Row, { label, hint },
+    h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+      h('input', {
+        className: 'ab-input sm', type: 'number', min: lo, max: hi, step: 1,
+        style: { width: 88 },
+        value: String(read(k, dflt)),
+        onChange: (e) => {
+          const raw = e.target.value
+          if (raw === '') return
+          const n = Number(raw)
+          if (Number.isFinite(n)) write(k, Math.round(n))
+        },
+        onBlur: () => {
+          const n = Number(getPath(draft, 'ext.douyin.' + k))
+          write(k, !Number.isFinite(n) ? dflt : Math.max(lo, Math.min(hi, Math.round(n))))
+        },
+      }),
+      h('span', { className: 'ab-small ab-muted' }, unit)))
+  const runProbe = async () => {
     if (busy) return
-    setBusy('shot')
-    setShot({ pending: true })
+    setBusy('probe')
+    setProbe({ pending: true })
     try {
-      const want = read('shotsBrowse', 3)
-      const r = await post('/douyin/debug/shot', { frames: want > 0 ? want : 1 })
-      setShot(r || { ok: false, message: '没回应' })
-      toast(r && r.ok ? ('拍好了 ' + r.count + ' 张（' + (r.kb || []).join('/') + ' KB）') : ((r && r.message) || '没拍到'), r && r.ok ? 'ok' : 'err')
+      const r = await post('/douyin/probe')
+      setProbe(r || { ok: false, message: '没回应' })
+      toast((r && r.message) || ((r && r.ok) ? '看完了' : '没看成'), r && r.ok ? 'ok' : 'err')
     } catch (e) {
-      setShot({ ok: false, message: String((e && e.message) || e) })
-      toast('试拍出错：' + String((e && e.message) || e), 'err')
+      setProbe({ ok: false, message: String((e && e.message) || e) })
+      toast('看视频出错：' + String((e && e.message) || e), 'err')
     }
     setBusy('')
   }
-  return h(Card, { title: '画面', desc: '她刷视频、看到你私信里分享的视频时，截几张画面送给模型看。改完张数点这一页下面的「保存设置」，下一轮生效。' },
-    pickRow('shotsBrowse', '刷视频：每个视频截几张', '0 = 不看画面，只读标题和热评；停留短就少截几张，凑不够不硬凑', SHOT_PICKS.map((n) => ({ value: n, label: n === 0 ? '0（不看画面）' : n + ' 张' })), 3),
-    pickRow('shotsShare', '分享的视频：截几张', '抖音私信里发来的视频，打开后截几张（私信画面那张另算）', SHOT_PICKS.map((n) => ({ value: n, label: n === 0 ? '0（只看封面）' : n + ' 张' })), 3),
-    pickRow('shotsTotal', '一轮最多带几张', '模型一轮最多收 8 张，多个视频轮流各给一张', [3, 5, 7, 8].map((n) => ({ value: n, label: n + ' 张' })), 7),
-    h(Row, { label: '试拍', hint: '按上面的张数在「现在」这一页拍几张：不发给模型、不点赞不评论、不记成一轮' },
-      h(Btn, { small: true, onClick: tryShot, disabled: !!busy }, busy === 'shot' ? '拍着…' : '试拍一下')),
-    shot && shot.pending ? h('div', { className: 'ab-small ab-muted' }, '正在拍…') : null,
-    shot && !shot.pending ? h('div', { style: { marginTop: 8 } },
-      h('div', { className: 'ab-small' }, shot.ok ? ('拍了 ' + shot.count + ' 张，每张 ' + (shot.kb || []).join(' / ') + ' KB') : ('没拍到：' + (shot.message || '原因不明'))),
+  const last = probe && !probe.pending ? probe : null
+  return h(Card, { title: '画面', desc: '她刷视频、看你私信里分享的视频时，截几张画面送给模型看。张数和间隔都按你的填法来；改完点这一页下面的「保存设置」' },
+    numRow('shotsBrowse', '刷视频：每个视频截几张', '0 = 不看画面，只读标题和热评；最多 8 张（模型一轮的上限）', 3, 0, 8, '张'),
+    numRow('shotGapSec', '刷视频：几秒截一张', '1～60 秒。停留时间不够就少截，不硬凑', 10, 1, 60, '秒'),
+    numRow('shotsShare', '分享的视频：截几张', '抖音私信里发来的视频，打开后截几张（私信画面那张另算）；0 = 只看封面', 3, 0, 8, '张'),
+    numRow('shotGapShareSec', '分享的视频：几秒截一张', '1～60 秒。拍完会切回私信页再回话', 3, 1, 60, '秒'),
+    numRow('shotsTotal', '一轮最多带几张（合计）', '1～8 张。刷多个视频时按视频轮流取，加起来超过就不带了', 8, 1, 8, '张'),
+    h(Row, { label: '看她给你分享一个视频', hint: '让她真去推荐里挑一个没看过的、按上面的设置看完，把这个视频用抖音私信分享给你，再在私信里用她自己的口气跟你聊两句' },
+      h(Btn, { small: true, onClick: runProbe, disabled: !!busy }, busy === 'probe' ? '她正在看…' : '让她看一个视频')),
+    probe && probe.pending ? h('div', { className: 'ab-small ab-muted', style: { marginTop: 6 } }, '她正在刷推荐、看视频、组织语言，几十秒吧…') : null,
+    last ? h('div', { style: { marginTop: 8 } },
+      h('div', { className: 'ab-small' },
+        last.ok
+          ? ('看了《' + (last.title || last.awemeId || '一个视频') + '》，' + (last.frames || 0) + ' 张画面' + (last.shared ? '，已经分享到抖音私信' : '') + (last.sent ? '，也在私信里跟你说了' : ''))
+          : ('没看成：' + (last.message || '原因不明'))),
+      last.text ? h('div', { className: 'ab-small', style: { marginTop: 6, padding: '8px 10px', borderRadius: 8, background: 'var(--ab-fill, rgba(127,127,127,.08))', whiteSpace: 'pre-wrap' } }, last.text) : null,
       h('div', { className: 'ab-flex', style: { gap: 8, flexWrap: 'wrap', marginTop: 8 } },
-        ...((shot.images || []).map((src, i) => h('img', {
-          key: i, src, alt: '画面截图', style: { maxWidth: 240, maxHeight: 240, borderRadius: 8, border: '1px solid var(--ab-line)' },
+        ...((last.images || []).map((src, i) => h('img', {
+          key: i, src, alt: '画面截图', style: { maxWidth: 200, maxHeight: 200, borderRadius: 8, border: '1px solid var(--ab-line)' },
         }))))) : null,
     h('div', { className: 'ab-small ab-muted', style: { marginTop: 14 } }, '补丁落在哪（插件升级会换掉这两个文件，douyin-vision 模块会把补丁补回去）'),
     pathRow('后台带图', 'Aurabot 插件的 hub.js：后台轮次收不收得到截图就看这里', info && info.file, 'hub', info ? Boolean(info.ok) : null),
