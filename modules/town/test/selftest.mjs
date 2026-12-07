@@ -32,7 +32,7 @@ import {
   autoCare, grantAllowance, grantMoney, START_MONEY, ALLOWANCE, MAX_GRANT, canEat,
 } from '../lib/life.js'
 import { dayKey } from '../lib/util.js'
-import { shouldInjectPerception } from '../index.js'
+import { shouldInjectPerception, ownerGoIntent, selfGoIntent } from '../index.js'
 import { parseModelChoice, formatModelChoice, stillAvailable, isTownSystemChat, makeResolver } from '../lib/model.js'
 
 let fail = 0
@@ -680,13 +680,41 @@ console.log('\n=== 17. 身体和钱 ===')
     const out2 = autoCare(e2, at('2026-12-02T18:00:00+08:00'), { travel, routineFree: true })
     ok(out2.ate && out2.ate.price > 0, '在面馆饿了会自己点一碗')
 
-    // 上学时段不乱跑
+    // 上学时段会吃，但只在校内吃：以前一刀切直接 return，饿到 90 也不动（0.10.26 修）
     const e3 = defaultState()
-    e3.life = blankLife(at('2026-12-02T09:00:00+08:00'))
+    const schoolNoon = at('2026-12-02T09:00:00+08:00')
+    e3.life = blankLife(schoolNoon)
     e3.life.hunger = 90
     e3.she = { scene: 'school', spot: 'classroom', since: NOON, manualUntil: 0, trip: null }
-    const out3 = autoCare(e3, at('2026-12-02T09:00:00+08:00'), { travel, routineFree: false })
-    ok(!out3.moved && !out3.ate, '上学时段不会为了吃跑掉')
+    const out3 = autoCare(e3, schoolNoon, { travel, routineFree: false })
+    ok(out3.moved && e3.she.scene === 'school' && /食堂|超市/.test(out3.log[0] || ''), '上学时段饿了在校内找吃的，不跑出学校')
+    ok(out3.log.length > 0 && /吃/.test(out3.log[0]), `留了痕：${out3.log[0]}`)
+    ok(out3.ate && out3.ate.price > 0, '同分区不用走，到了当场就吃，不是只写一句')
+
+    // 已经站在二食堂：锁分区也得就地吃
+    const e3b = defaultState()
+    const schoolTen = at('2026-12-02T10:00:00+08:00')
+    e3b.life = blankLife(schoolTen)
+    e3b.life.hunger = 82
+    e3b.she = { scene: 'school', spot: 'canteen', since: NOON, manualUntil: 0, trip: null }
+    const out3b = autoCare(e3b, schoolTen, { travel, routineFree: false })
+    ok(out3b.ate && e3b.she.scene === 'school' && e3b.she.spot === 'canteen', '上课时人在食堂，会自己点饭，不用等自由时间')
+
+    // 锁分区但该分区没吃的：忍着，不跨区
+    const e3c = defaultState()
+    e3c.life = blankLife(schoolTen)
+    e3c.life.hunger = 82
+    e3c.she = { scene: 'park', spot: parkSpot.id, since: NOON, manualUntil: 0, trip: null }
+    const out3c = autoCare(e3c, schoolTen, { travel, routineFree: false })
+    ok(!out3c.moved && !out3c.ate && e3c.she.scene === 'park', '锁分区里没吃的就饿着，不会跑去别的区')
+
+    // 没到阈值：锁定也不动
+    const e3d = defaultState()
+    e3d.life = blankLife(schoolTen)
+    e3d.life.hunger = 30
+    e3d.she = { scene: 'school', spot: 'classroom', since: NOON, manualUntil: 0, trip: null }
+    const out3d = autoCare(e3d, schoolTen, { travel, routineFree: false })
+    ok(!out3d.moved && !out3d.ate, '上课时不饿就不动')
 
     // 不饿的时候不动
     const e4 = defaultState()
@@ -1331,6 +1359,62 @@ console.log('\n感知注入的会话边界')
   ok(shouldInjectPerception({ kind: 'system' }) === false, '系统会话不注入')
   ok(shouldInjectPerception(null) === false, '没有会话信息时不注入')
   ok(shouldInjectPerception({}) === true, '未标类型的会话按私聊处理')
+}
+
+// ------------------------------------------------------------------ 主人放行就动身
+// 12-07 真机 bug：她说「等下课我就去」，主人回「那过去吧」，她只回了句
+// 「走啦走啦」，模型没调 go_place，状态没变，地图自然不动。这里把这类
+// 指令做成模块侧硬动作，不接受「嘴上说去」。
+console.log('\n主人放行就动身')
+{
+  const now = Date.now()
+  const chatId = 'private:794397014'
+  const logs = [
+    { t: now - 90000, chatId, who: 'Maek', text: '那快点去食堂吃饭' },
+    { t: now - 80000, chatId, who: 'bot', text: '等下课我就去，王老师刚下课' },
+    { t: now - 70000, chatId, who: 'bot', text: '我刚从公园回来了' },
+    { t: now, chatId, who: 'Maek', text: '那过去吧' },
+  ]
+  const a = ownerGoIntent('那过去吧', logs, chatId, now)
+  ok(a && /二食堂/.test(a.place.name), '「那过去吧」接着刚才说好的地方走（二食堂）')
+
+  const b = ownerGoIntent('去二食堂', [], chatId, now)
+  ok(b && /二食堂/.test(b.place.name), '「去二食堂」直接认出目的地')
+
+  const c = ownerGoIntent('明天去二食堂', logs, chatId, now)
+  ok(c === null, '「明天去二食堂」不是现在动身')
+
+  const d = ownerGoIntent('你去过二食堂吗？', logs, chatId, now)
+  ok(d === null, '问句不会误触发移动')
+
+  const e = ownerGoIntent('那过去吧', [], 'group:612879567', now)
+  ok(e === null, '别的聊天接不到刚才那个地方')
+}
+
+// ------------------------------------------------------------------ 她自己说要走就动身
+// 12-07 10:57 真机：她回「对啊我要走了！…操场见」，模型没调 go_place，地图不动。
+console.log('\n她自己说要走就动身')
+{
+  const now = Date.now()
+  const chatId = 'private:794397014'
+
+  const a = selfGoIntent('对啊我要走了！不聊了爸\n\n操场见<face:OK>', [], chatId, now)
+  ok(a && a.place.spot === 'playground', '「我要走了…操场见」认出操场')
+
+  const b = selfGoIntent('走啦走啦，去二食堂<face:开心>，回来给你汇报吃的啥', [], chatId, now)
+  ok(b && /二食堂/.test(b.place.name), '「走啦走啦，去二食堂」也认出目的地')
+
+  const c = selfGoIntent('还有五十来分钟就得上操场了', [], chatId, now)
+  ok(c === null, '只是说将来要上操场，不动身')
+
+  const d = selfGoIntent('我刚从操场回来', [], chatId, now)
+  ok(d === null, '过去时不会误触发')
+
+  const e = selfGoIntent('明天去操场', [], chatId, now)
+  ok(e === null, '未来时不会误触发')
+
+  const f = selfGoIntent('是去操场上体育课吗？', [], chatId, now)
+  ok(f === null, '问句不会误触发')
 }
 
 // ------------------------------------------------------------------ 模型选择
