@@ -32,7 +32,7 @@ import {
   autoCare, grantAllowance, grantMoney, START_MONEY, ALLOWANCE, MAX_GRANT, canEat,
 } from '../lib/life.js'
 import { dayKey } from '../lib/util.js'
-import { shouldInjectPerception, ownerGoIntent } from '../index.js'
+import { shouldInjectPerception, ownerGoIntent, selfGoIntent } from '../index.js'
 import { parseModelChoice, formatModelChoice, stillAvailable, isTownSystemChat, makeResolver } from '../lib/model.js'
 
 let fail = 0
@@ -1389,6 +1389,32 @@ console.log('\n主人放行就动身')
 
   const e = ownerGoIntent('那过去吧', [], 'group:612879567', now)
   ok(e === null, '别的聊天接不到刚才那个地方')
+}
+
+// ------------------------------------------------------------------ 她自己说要走就动身
+// 12-07 10:57 真机：她回「对啊我要走了！…操场见」，模型没调 go_place，地图不动。
+console.log('\n她自己说要走就动身')
+{
+  const now = Date.now()
+  const chatId = 'private:794397014'
+
+  const a = selfGoIntent('对啊我要走了！不聊了爸\n\n操场见<face:OK>', [], chatId, now)
+  ok(a && a.place.spot === 'playground', '「我要走了…操场见」认出操场')
+
+  const b = selfGoIntent('走啦走啦，去二食堂<face:开心>，回来给你汇报吃的啥', [], chatId, now)
+  ok(b && /二食堂/.test(b.place.name), '「走啦走啦，去二食堂」也认出目的地')
+
+  const c = selfGoIntent('还有五十来分钟就得上操场了', [], chatId, now)
+  ok(c === null, '只是说将来要上操场，不动身')
+
+  const d = selfGoIntent('我刚从操场回来', [], chatId, now)
+  ok(d === null, '过去时不会误触发')
+
+  const e = selfGoIntent('明天去操场', [], chatId, now)
+  ok(e === null, '未来时不会误触发')
+
+  const f = selfGoIntent('是去操场上体育课吗？', [], chatId, now)
+  ok(f === null, '问句不会误触发')
 }
 
 // ------------------------------------------------------------------ 模型选择
