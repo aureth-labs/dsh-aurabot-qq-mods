@@ -30,7 +30,7 @@ const DEFAULT_CFG = { enabled: true, autoHeal: true, checkMinutes: 10, hubFile: 
 export default {
   id: 'douyin-vision',
   name: '抖音可见画面',
-  version: '1.1.2',
+  version: '1.2.0',
   api: 1,
   description: '让她真看见抖音画面：后台轮次能带截图（插件升级后自动补回），截图张数在抖音面板里调。',
   defaults: { ...DEFAULT_CFG },

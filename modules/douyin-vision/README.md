@@ -10,7 +10,7 @@
    模块发现缺 `backgroundContent` / `images` 参数 / followup 里的调用，就把补丁写回去。
 
 2. **抖音页的「画面」块** — `.../dsh-aurabot-qq/client/client.js` 的「内容平台 → 抖音」这一页。
-   这里放张数设置（刷视频几个、分享视频几个、一轮最多几个）、「试拍一下」和两处补丁的落点路径。
+   这里放张数与间隔（刷视频一套、私信分享的视频一套、一轮合计上限）、「让她看一个视频」和两处补丁的落点路径。
    插件升级会整个换掉 client.js，这块就没了，模块会按 `lib/panel-fragment.js` 补回去。
 
 ## 生效方式（两处都写在文件上）
@@ -36,11 +36,20 @@
 - `POST /aurabot/api/ext/douyin-vision/douyin-vision/heal` — 立刻检查并补回
 - `POST /aurabot/api/ext/douyin-vision/douyin-vision/reveal` — 在资源管理器里选中文件，请求体 `{"which":"hub"}` 或 `{"which":"panel"}`
 
-## 张数设置存在哪
+## 张数与间隔存在哪
 
-在 `config.json` 的 `ext.douyin` 里：`shotsBrowse`（刷视频每个视频截几张）/ `shotsShare`（私信分享的视频截几张）
-只能是 **0 / 3 / 5 / 7**（越界吸附到最近一档），`shotsTotal`（一轮最多带几张）是 3 / 5 / 7 / 8。
-改完点抖音页下面的「保存设置」，下一轮生效；0 表示不看画面，只读标题和热评。
+在 `config.json` 的 `ext.douyin` 里，一个视频为单位：
+
+| 键 | 范围 | 意思 |
+| --- | --- | --- |
+| `shotsBrowse` | 0～8 | 刷视频：每个视频截几张（0 = 只读标题和热评） |
+| `shotGapSec` | 1～60 | 刷视频：几秒截一张 |
+| `shotsShare` | 0～8 | 私信分享的视频：打开后截几张（0 = 只看私信里那张封面） |
+| `shotGapShareSec` | 1～60 | 私信分享的视频：几秒截一张 |
+| `shotsTotal` | 1～8 | 一轮合计最多带几张（模型侧上限就是 8） |
+
+越界由刷抖音模块夹回合法范围，面板输入框失焦时也会夹一次。改完点抖音页下面的「保存设置」，下一轮生效。
+秒数需要抖音模块 2.3.9+（低版本只认张数，间隔用它自己的默认）。
 
 ## 她自己的工具：`douyin_check_dm`
 
