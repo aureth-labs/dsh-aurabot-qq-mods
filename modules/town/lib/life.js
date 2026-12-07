@@ -335,7 +335,7 @@ export function pickMealSpot(state, life, now = Date.now(), opts = {}) {
   const onlyScene = String(opts.onlyScene || '')
   const out = []
   for (const [sid, sc] of Object.entries(SCENES)) {
-    // 上学/放学这种锁定分区的时段只准在分区内找吃的，不让她为了吃饭翘课跑出去
+    // 上学这种锁定分区的时段只准在分区内找吃的，不让她为了吃饭翘课跑出去
     if (onlyScene && sid !== onlyScene) continue
     for (const p of sc.spots || []) {
       const menu = menuOf(p)
@@ -383,7 +383,7 @@ export function autoCare(state, now = Date.now(), opts = {}) {
   grantAllowance(life, now)
 
   const s = state.she || {}
-  const locked = opts.routineFree === false  // 上学/放学时段：只准在分区内活动
+  const locked = opts.routineFree === false  // 上学时段：只准在分区内活动（放学后是自由格，不锁）
   if (s.trip) return out                    // 在路上，先走到
   if (state.event) return out               // 有张卡等她选，别抢戏
   if (opts.busy) return out                 // 一会儿有约，别自作主张跑出去吃
