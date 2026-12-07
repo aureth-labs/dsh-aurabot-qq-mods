@@ -15,7 +15,8 @@ const XI = [
   '诸神处罚西西弗把巨石推上山，石头又滚下来。他于是知道这徒劳的尽头也是他的快乐。',
 ].join('\n')
 
-function fakeApi({ settings = {}, root }) {
+function fakeApi({ settings = {}, root, owners = ['1'] }) {
+  const ownerSet = new Set(owners.map(String))
   const handlers = { tools: [], commands: [], contexts: [], rules: [], prompt: null }
   const api = {
     id: 'book-club',
@@ -32,14 +33,14 @@ function fakeApi({ settings = {}, root }) {
     context: (fn) => { handlers.contexts.push(fn) },
     rule: (fn) => { handlers.rules.push(fn) },
     on: (name, fn) => { handlers[name] = fn },
-    isOwner: () => true,
+    isOwner: (id) => ownerSet.has(String(id)),
   }
   return { api, handlers }
 }
 
-function boot(settings = {}) {
+function boot(settings = {}, options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'book-club-wire-'))
-  const { api, handlers } = fakeApi({ settings, root })
+  const { api, handlers } = fakeApi({ settings, root, owners: options.owners })
   const exported = bookClub.setup(api)
   const booksDir = join(root, 'books')
   return { root, booksDir, handlers, exported }
@@ -197,3 +198,71 @@ function existsIn(dir) {
     return false
   }
 }
+
+// ---------- 白名单 ----------
+
+const friendChat = (userId) => ({ chat: { kind: 'private', userId }, level: 'social' })
+
+test('白名单：好友私聊能看/搜/读，但拿不到 book_note', () => {
+  const { root, handlers } = boot({ whitelist: '888888\n999999' })
+  try {
+    const got = handlers.tools[0](friendChat('888888'))
+    assert.deepEqual(got.map((t) => t.name).sort(), ['book_read', 'book_search', 'book_shelf'])
+    // 主人仍然四个都有
+    const own = handlers.tools[0]({ chat: { kind: 'private', userId: '1' }, level: 'full' })
+    assert.equal(own.some((t) => t.name === 'book_note'), true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('白名单：没写进去的人不给，群聊一律不给', () => {
+  const { root, handlers } = boot({ whitelist: '888888' })
+  try {
+    assert.deepEqual(handlers.tools[0](friendChat('777777')), [], '陌生人私聊')
+    assert.deepEqual(handlers.tools[0]({ chat: { kind: 'group', userId: '888888', groupId: '123' }, level: 'social' }), [], '白名单在群里也不给')
+    assert.deepEqual(handlers.tools[0]({ chat: { kind: 'system' }, level: 'full' }), [], '系统会话')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('白名单：一行一个、逗号、注释都能认', () => {
+  const { root, handlers } = boot({ whitelist: '# 一起读书的朋友\n888888, 999999 777777\nabc' })
+  try {
+    for (const id of ['888888', '999999', '777777']) {
+      assert.equal(handlers.tools[0](friendChat(id)).length > 0, true, id)
+    }
+    assert.deepEqual(handlers.tools[0](friendChat('abc')), [], '非数字不算')
+    assert.deepEqual(handlers.tools[0](friendChat('12345')), [], '没写的号码不算')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('白名单：好友私聊也会带原文，陌生人不会', async () => {
+  const { root, booksDir, handlers } = boot({ whitelist: '888888' })
+  try {
+    writeFileSync(join(booksDir, '西西弗神话.txt'), XI)
+    const content = [{ type: 'text', text: '《西西弗神话》里推石头那段' }]
+    const friend = await handlers.prompt(content, { chat: { kind: 'private' }, senderId: '888888', queryText: '《西西弗神话》里推石头那段' })
+    assert.match(friend[friend.length - 1].text, /book-context/)
+
+    const stranger = await handlers.prompt(content, { chat: { kind: 'private' }, senderId: '777777', queryText: '《西西弗神话》里推石头那段' })
+    assert.deepEqual(stranger, content)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('白名单：好友聊天里不带主人的读书进度', async () => {
+  const { root, booksDir, handlers } = boot({ whitelist: '888888' })
+  try {
+    writeFileSync(join(booksDir, '西西弗神话.txt'), XI)
+    await handlers.commands.find((c) => c.name === '读到').run('西西弗神话 50%')
+    assert.match(handlers.contexts[0]({ chat: { kind: 'private', userId: '1' } }), /西西弗神话/)
+    assert.equal(handlers.contexts[0]({ chat: { kind: 'private', userId: '888888' } }), '', '好友看不到主人的进度')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

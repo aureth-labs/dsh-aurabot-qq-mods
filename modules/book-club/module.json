@@ -1,8 +1,8 @@
 {
   "id": "book-club",
   "name": "读书会",
-  "version": "1.0.0",
-  "description": "给她一个书架：读真书、引原文、记读到哪，聊书不再凭印象敷衍",
+  "version": "1.1.0",
+  "description": "给她一个书架：读真书、引原文、记读到哪，还能让白名单里的好友一起读",
   "category": "tool",
   "tags": [
     "读书",

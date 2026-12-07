@@ -45,7 +45,7 @@ function renderHits(hits, { snippet, maxItems = 3 } = {}) {
 export default {
   id: 'book-club',
   name: '读书会',
-  version: '1.0.0',
+  version: '1.1.0',
   api: 1,
   description: '给她一个书架：她把小说/书籍的真句子查回来再跟你聊，不再凭印象敷衍；能记读到哪、读到过什么',
   defaults: {
@@ -55,9 +55,11 @@ export default {
     maxChars: 1200,
     maxBytesMB: 8,
     remoteEnabled: false,
+    whitelist: '',
   },
   settings: [
     { key: 'dir', label: '书架目录', type: 'text', placeholder: '留空 = 插件数据目录里的 books/', hint: '把 .txt / .md 的书丢进这个文件夹（绝对路径）；留空就用插件自己的 books/ 文件夹' },
+    { key: 'whitelist', label: '白名单（谁能一起读书）', type: 'textarea', placeholder: '一行一个 QQ 号\n例如：\n123456789\n987654321', hint: '这些好友在私聊里也能用书架：看书架、搜原文、读一段（不能改你的读书进度）。群里一律不给。留空 = 只有你自己' },
     { key: 'inject', label: '聊到书名时自动带原文', type: 'switch', hint: '默认开：你提到某本书时，先把书里的原文片段放到她眼前，再让她开口' },
     { key: 'injectChunks', label: '每次带几段原文', type: 'number', min: 1, max: 5, step: 1, hint: '默认 2 段；越多越准，也越费 token' },
     { key: 'maxChars', label: '带进去的原文最多多少字', type: 'number', min: 200, max: 4000, step: 100, hint: '默认 1200 字，超出会截断' },
@@ -121,11 +123,33 @@ export default {
       }
     }
 
-    // ---------- 她自己的工具（只在主人私聊里给，别人的群不给） ----------
+    /** 白名单：一行一个 QQ 号（也认逗号/空格分隔），# 开头是注释。 */
+    function whitelist() {
+      const ids = new Set()
+      for (const raw of String(settings().whitelist || '').split(/[\s,，;；]+/)) {
+        const id = raw.trim()
+        if (!id || id.startsWith('#')) continue
+        if (/^\d{5,12}$/.test(id)) ids.add(id)
+      }
+      return ids
+    }
+
+    /**
+     * 能不能看这个书架：主人私聊随便看；白名单里的好友在**私聊**里也能看。
+     * 群里一律不给——群成员不可控，书架里的书是私人物品。
+     */
+    function mayUse(chat, level) {
+      if (level === 'full') return true
+      if (!chat || chat.kind !== 'private') return false
+      return Boolean(chat.userId) && whitelist().has(String(chat.userId))
+    }
+
+    // ---------- 她自己的工具（主人私聊 + 白名单好友私聊，群里不给） ----------
 
     api.tool(({ chat, level }) => {
-      if (!chat || chat.kind === 'system' || level !== 'full') return []
-      return [
+      if (!chat || chat.kind === 'system' || !mayUse(chat, level)) return []
+      const owner = level === 'full'
+      const tools = [
         api.defineTool({
           name: 'book_shelf',
           description: '看看书架上有哪些书、每本读到哪了。主人提到「我在读的书」「上次那本书」时先查这个。',
@@ -214,6 +238,8 @@ export default {
           },
         }),
       ]
+      // 白名单好友只能「看 / 搜 / 读」，不让他们写主人的读书进度。
+      return owner ? tools : tools.filter((tool) => tool.name !== 'book_note')
     })
 
     // ---------- 主人命令 ----------
@@ -321,7 +347,10 @@ export default {
         if (settings().inject === false) return content
         const chat = info?.chat || {}
         if (chat.kind !== 'private') return content
-        if (typeof api.isOwner === 'function' && info?.senderId && !api.isOwner(info.senderId)) return content
+        // 主人和白名单好友才带原文；别人的私聊不给看书架。
+        const senderId = String(info?.senderId || chat.userId || '')
+        const owner = typeof api.isOwner === 'function' ? (senderId ? api.isOwner(senderId) : false) : true
+        if (!owner && !whitelist().has(senderId)) return content
 
         const asked = String(info?.queryText || '')
         if (!asked.trim()) return content
@@ -329,8 +358,8 @@ export default {
         const books = lib().list().filter((b) => b.available)
         if (!books.length) return content
 
-        // 主人点名了某本书就用它；没点名但明显在接着上次聊，就用上次那本。
-        const last = state.lastBook()
+        // 主人点名了某本书就用它；没点名但明显在接着上次聊，就用上次那本（只按主人的进度来）。
+        const last = owner ? state.lastBook() : null
         const title = pickBookByText(asked, books)
           || (last && /继续|接着|上次|上一章|那段|这本书|读下去/.test(asked) ? last.title : '')
         if (!title) return content
@@ -358,9 +387,10 @@ export default {
       }
     })
 
-    // 每轮加一句进度，她就不会「每次都从第一章聊起」。
-    api.context(() => {
+    // 每轮加一句进度，她就不会「每次都从第一章聊起」（只给主人，好友聊天不带主人的进度）。
+    api.context(({ chat } = {}) => {
       try {
+        if (chat && chat.kind === 'private' && whitelist().has(String(chat.userId || ''))) return ''
         const last = state.lastBook()
         if (!last) return ''
         const pct = percentOf(last, last.total)
