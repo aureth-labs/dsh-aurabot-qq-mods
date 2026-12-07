@@ -54,7 +54,7 @@ import {
   parseModelChoice, formatModelChoice, isTownSystemChat, makeResolver, stillAvailable,
 } from './lib/model.js'
 
-const VERSION = '0.10.26'
+const VERSION = '0.10.27'
 const HOUR_LIMIT = 80      // 每小时最多让 NPC 说这么多句；超了就用本地台词
 
 /**
@@ -142,6 +142,39 @@ export function ownerGoIntent(query, logs = [], chatId = '', now = Date.now()) {
   }
   return place ? { place, query: q } : null
 }
+
+/**
+ * 她自己说的话里「现在就走」的意图。
+ *
+ * 0.10.25 只处理主人放行，她自己说「走啦走啦，去二食堂」还是只说不做；
+ * 0.10.26 又出现「对啊我要走了！…操场见」，地图照样不动。这里看她发出去的话：
+ * 只有第一人称的**即时动身**才算，未来时、过去时、问句都不算。
+ */
+const SELF_GO_RE = /(我要走了|我走了|走了|走啦|这就去|这就过去|现在(就)?去|马上(就)?去|出发|动身|前往|(去|到).{0,12}了|见\s*[!！。~～]?\s*$)/
+const SELF_GO_PAST_RE = /(刚才|刚刚|已经|从.{0,12}回来|回来了|去过了)/
+
+export function selfGoIntent(text, logs = [], chatId = '', now = Date.now()) {
+  const t = String(text || '').trim()
+  if (!t || FUTURE_RE.test(t) || SELF_GO_PAST_RE.test(t)) return null
+  if (/[?？]/.test(t) || /(吗|呢)[?？]?$/.test(t)) return null
+  if (!SELF_GO_RE.test(t)) return null
+
+  let place = findTownPlace(t)
+  // 只说「我要走了」，目的地从上文接（同一聊天 20 分钟内）
+  if (!place && Array.isArray(logs)) {
+    for (const row of [...logs].reverse()) {
+      if (!row || row.chatId !== chatId) continue
+      if (Math.abs(now - Number(row.t || 0)) > 20 * 60_000) continue
+      const line = String(row.text || '')
+      if (!line || line === t) continue
+      if (!/(去|到|前往|见|吃|吃饭)/.test(line)) continue
+      if (SELF_GO_PAST_RE.test(line) || FUTURE_RE.test(line)) continue
+      place = findTownPlace(line)
+      if (place) break
+    }
+  }
+  return place ? { place, text: t } : null
+}
 const EVENT_COOLDOWN = 100 * 60 * 1000
 const EVENT_DAY_MAX = 3
 
@@ -170,6 +203,7 @@ const defModule = {
     let residentStats = null
     let diaryBusy = false
     let visitBusy = false   // 正在让模型现编一段「有人找她」
+    const lastSelfGo = new Map()  // chatId → 上次因她自己的话动身的时间，防一条回复触发多次
 
     /**
      * 城市：蓝汐小镇是唯一正式城市，包内自带 data/city.json。
@@ -353,6 +387,35 @@ const defModule = {
         const picked = resolveModel()
         if (!picked) return undefined
         return { provider: picked.provider, model: picked.model, reasoningEffort: '' }
+      })
+
+      // 她自己说「我要走了 / 操场见」时，让地图跟着动。
+      // activity 的 out 事件在消息发出后触发，只看不拦；只认主人私聊。
+      api.on('activity', (a) => {
+        try {
+          if (!a || a.kind !== 'out') return
+          const chatId = String(a.chatId || '')
+          if (!chatId.startsWith('private:')) return
+          const uid = chatId.slice(chatId.indexOf(':') + 1)
+          if (!(typeof api.isOwner === 'function' && api.isOwner(uid))) return
+          const text = String(a.reply || '')
+          if (!text) return
+          const now = Date.now()
+          if (now - Number(lastSelfGo.get(chatId) || 0) < 2 * 60_000) return
+
+          const logs = api.core?.hub?.chatLogOf?.(dayKey(now)) || []
+          const intent = selfGoIntent(text, logs, chatId, now)
+          if (!intent) return
+          const s = live()
+          const r = travel(s, intent.place.scene, intent.place.spot, now)
+          if (!r.ok) return
+          save()
+          lastSelfGo.set(chatId, now)
+          const name = intent.place.name || (SCENES[intent.place.scene] || {}).name || ''
+          api.log.info(`蓝汐小镇：她自己说要走，动身 → ${name}`)
+        } catch (error) {
+          api.log.debug('蓝汐小镇：自己动身识别失败 ' + (error && error.message ? error.message : error))
+        }
       })
     }
 
