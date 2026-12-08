@@ -1,0 +1,14 @@
+{
+  "id": "memory-rewrite",
+  "name": "记忆去照搬",
+  "version": "1.0.0",
+  "description": "把照搬原文的记忆改写成带自己感受和组织的话：先体检找出复述式的条目，再一条条重写回库，改写留底可查",
+  "category": "manage",
+  "tags": ["记忆", "整理", "改写"],
+  "author": "蓝小雪",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem"]
+}
