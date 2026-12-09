@@ -1,8 +1,8 @@
 {
   "id": "prompt-forge",
   "name": "提示词生成器",
-  "version": "1.3.0",
-  "description": "把一句画面拼成七段骨架的完整画图提示词：自动挑配色、剪掉禁忌词、出完还自检一遍。",
+  "version": "1.4.0",
+  "description": "把一句画面拼成七段骨架的完整画图提示词：自动挑配色、剪掉禁忌词、出完还自检一遍；顺带查姿势参考图库。",
   "category": "creative",
   "tags": ["提示词", "构图", "配色", "生图"],
   "platforms": ["qq"],
@@ -11,5 +11,5 @@
   "api": 1,
   "minPluginVersion": "1.3.0",
   "requires": [],
-  "capabilities": ["plugin-internals"]
+  "capabilities": ["filesystem", "plugin-internals"]
 }

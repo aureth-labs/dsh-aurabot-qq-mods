@@ -1,13 +1,13 @@
-// 拼提示词：把人设那套七段骨架、配色挑法、以及几条硬规矩，做成可以重复跑的函数。
+// 拼提示词：把人设那套九段骨架、配色挑法、以及几条硬规矩，做成可以重复跑的函数。
 
 // 七段的固定开头和结尾，一个字都不能改
 export const HEAD = '(masterpiece, best quality, highres:1.2), 1girl, solo, full body,'
 export const HEAD_WIDE = '(masterpiece, best quality, highres:1.2), 1girl, solo, wide shot, 16:9 landscape,'
 export const HEAD_DUO = '(masterpiece, best quality, highres:1.2), 2girls,'
 export const FACE = 'waist-length very dark navy-blue hair fading to pale cyan-white at the tips, dark-blue-to-pale-cyan-white gradient hair, thick centre-parted bangs, long side strands framing her face, one small cowlick, deep sapphire blue eyes, saturated sapphire iris, bright cyan rim light on the lower edge of the iris, dark navy outer rim, small dark pupil, clean white highlight, both ears bare, no earrings'
-export const TAIL = 'warm clean colours, nothing falling to black, shallow depth of field, natural adult proportion, highly detailed, delicate skin, exactly two arms and two legs.'
-export const TAIL_DUO = 'warm clean colours, nothing falling to black, shallow depth of field, natural adult proportion, highly detailed, delicate skin, exactly two girls, no third person.'
-export const TAIL_WIDE = 'warm clean colours, nothing falling to black, natural adult proportion, seven and a half heads tall, long slim legs, slim adult build, not chibi, not childlike, not super deformed, highly detailed, delicate skin, exactly two arms and two legs.'
+export const TAIL = '杰作，最高品质, warm clean colours, nothing falling to black, deep focus, the background stays readable, natural adult proportion, highly detailed, delicate skin, exactly two arms and two legs.'
+export const TAIL_DUO = '杰作，最高品质, warm clean colours, nothing falling to black, deep focus, the background stays readable, natural adult proportion, highly detailed, delicate skin, exactly two girls, no third person.'
+export const TAIL_WIDE = '杰作，最高品质, warm clean colours, nothing falling to black, natural adult proportion, seven and a half heads tall, long slim legs, slim adult build, not chibi, not childlike, not super deformed, highly detailed, delicate skin, exactly two arms and two legs.'
 
 // 配色四选一，句子照人设里的写
 export const PALETTES = {
