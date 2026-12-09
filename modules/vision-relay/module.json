@@ -1,0 +1,14 @@
+{
+  "id": "vision-relay",
+  "name": "识图接力",
+  "version": "1.0.0",
+  "description": "把图交给配好的视觉模型认一遍，认出来的才说；没配好或认不出就老实说，不拿猜的顶上",
+  "category": "tool",
+  "tags": ["识图", "视觉", "看图"],
+  "author": "蓝小雪",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["network", "filesystem"]
+}
