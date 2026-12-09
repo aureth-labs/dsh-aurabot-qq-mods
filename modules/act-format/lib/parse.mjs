@@ -103,7 +103,7 @@ export function parseMessage(input, { formats = DEFAULT_FORMATS, maxAction = 300
 }
 
 /** 动作强度（用于睡眠期间的模糊体感残留）：长度 + 关键词加权，10~30。 */
-const WORDY = /抱|搂|亲|摸|按|拉|扯|掀|褪|压|骑|坐|跪|塞|插|撞|舔|咬|揉|捏|拍|打|蹭|抱紧|搂住|抱住/
+const WORDY = /抱|搂|亲|摸|按|拉|扯|掀|褪|压|骑|坐|跪|撞|咬|揉|捏|拍|打|蹭|挠|抓|刷|刮|搔|推|抵|抱紧|搂住|抱住/
 export function actionWeight(action) {
   const t = String(action?.text || '')
   let w = 10
