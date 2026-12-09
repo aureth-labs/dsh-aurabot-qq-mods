@@ -1,0 +1,14 @@
+{
+  "id": "ability-gap",
+  "name": "能力缺口自检",
+  "version": "1.0.0",
+  "description": "照着能力表对着已装模块列表查一遍，答得出「我缺哪样、凭什么算缺、先补哪条」，不再含糊",
+  "category": "manage",
+  "tags": ["自检", "能力", "复盘"],
+  "author": "蓝小雪",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["plugin-internals"]
+}
