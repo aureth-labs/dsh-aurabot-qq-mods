@@ -1,0 +1,14 @@
+{
+  "id": "memory-tidy",
+  "name": "记忆自动整理",
+  "version": "1.0.0",
+  "description": "按人物、事件、感受、想法、时间五样逐条体检，把薄的挑出来排队，缺感受和想法的自己补上，补不齐的摆清单不硬编",
+  "category": "manage",
+  "tags": ["记忆", "整理", "补全"],
+  "author": "蓝小雪",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem", "plugin-config"]
+}
