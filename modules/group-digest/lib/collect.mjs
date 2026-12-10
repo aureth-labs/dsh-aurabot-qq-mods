@@ -1,7 +1,8 @@
 // 群聊摘要：取消息（原话档案 → 聊天流水兜底）、认群、交给模型概括。
 // 只读，不发消息、不写文件。数据都来自 api.core.hub 的现有接口。
 
-import { clampLimit, clampWindow, formatTime, withinWindow } from './parse.mjs'
+import { createHash } from 'node:crypto'
+import { clampLimit, clampWindow, formatTime, looksLikeGroupId, withinWindow } from './parse.mjs'
 
 const SYSTEM = '你是群聊记录整理助手。只根据用户给的消息写摘要，不补充、不编造；看不清的地方就说「看不出」。'
 
@@ -53,7 +54,7 @@ function fromChatLog(api, chatId, { limit, windowMinutes, now }) {
  */
 export function collect(api, groupId, options = {}) {
   const id = String(groupId || '').trim()
-  if (!/^\d{5,20}$/.test(id)) return { chatId: '', items: [], from: '' }
+  if (!looksLikeGroupId(id)) return { chatId: '', items: [], from: '' }
   const chatId = `group:${id}`
   const limit = clampLimit(options.limit)
   const windowMinutes = clampWindow(options.window)
@@ -74,7 +75,7 @@ export function collect(api, groupId, options = {}) {
 export function resolveGroup(api, query) {
   const needle = String(query || '').trim()
   if (!needle) return null
-  if (/^\d{5,20}$/.test(needle)) {
+  if (looksLikeGroupId(needle)) {
     let title = ''
     try { title = api.core.hub.groupName?.(needle) || '' } catch (error) { title = '' }
     return { id: needle, title: title || needle }
@@ -86,8 +87,10 @@ export function resolveGroup(api, query) {
     .map((s) => ({ id: String(s.chatId).slice('group:'.length), title: String(s.title || s.name || '') }))
   const hit = list.find((g) => g.title === needle)
     || list.find((g) => g.title.includes(needle))
-    || null
-  return hit
+  if (hit) return hit
+  // 抖音群的中枢 chatId 是 group:dy + sha1(群名) 前 10 位，按名字算出来当兜底
+  const guessed = `dy${createHash('sha1').update(needle).digest('hex').slice(0, 10)}`
+  return { id: guessed, title: needle }
 }
 
 /** 让模型把消息概括成一段/几条。模型不给结果时降级成最后几条原话。 */

@@ -7,7 +7,8 @@ export const DEFAULTS = {
   style: 'bullet', // bullet 分条 / paragraph 成段
 }
 
-const GROUP_ID_RE = /^\d{5,20}$/
+// QQ 群是纯数字；抖音群是 `dy` + sha1(群名) 前 10 位（插件中枢就是这么生成 chatId 的）
+const GROUP_ID_RE = /^(\d{5,20}|dy[0-9a-f]{6,20})$/
 
 /** 把面板里的多行文本拆成群号列表：支持换行、逗号、空格，去重，非数字忽略。 */
 export function parseGroupList(text) {

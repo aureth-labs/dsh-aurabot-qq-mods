@@ -49,8 +49,10 @@ test('withinWindow：0 表示不限时间', () => {
 
 test('looksLikeGroupId', () => {
   assert.equal(looksLikeGroupId('123456789'), true)
+  assert.equal(looksLikeGroupId('dy8ea14c6ab0'), true, '抖音群')
   assert.equal(looksLikeGroupId('群名'), false)
   assert.equal(looksLikeGroupId('123'), false)
+  assert.equal(looksLikeGroupId('dy-zz'), false)
 })
 
 test('formatTime：HH:MM，坏时间不抛', () => {
@@ -156,8 +158,25 @@ test('resolveGroup：纯数字直接认群号，群名按标题匹配', () => {
   })
   assert.deepEqual(resolveGroup(api, '111111111'), { id: '111111111', title: '鲸海王宫' })
   assert.deepEqual(resolveGroup(api, '肥鱼'), { id: '222222222', title: '肥鱼培训班' })
-  assert.equal(resolveGroup(api, '不存在的群'), null)
   assert.equal(resolveGroup(api, ''), null)
+})
+
+test('抖音群：dy 开头的 id 直接认，群名按 sha1 算回 chatId', () => {
+  const api = makeApi({ sessions: [] })
+  assert.deepEqual(resolveGroup(api, 'dy8ea14c6ab0'), { id: 'dy8ea14c6ab0', title: 'dy8ea14c6ab0' })
+  // 插件中枢的 chatId 就是 group:dy + sha1(群名) 前 10 位
+  assert.deepEqual(resolveGroup(api, '鲸海王宫'), { id: 'dyd6fcc86537', title: '鲸海王宫' })
+  assert.deepEqual(resolveGroup(api, '鱼群'), { id: 'dy4dea254e78', title: '鱼群' })
+})
+
+test('collect：抖音群的 chatId 也能取流水', () => {
+  const api = makeApi({
+    days: ['2026-12-10'],
+    log: { '2026-12-10': [{ t: Date.now(), chatId: 'group:dy8ea14c6ab0', who: '甲', text: '在吗' }] },
+  })
+  const out = collect(api, 'dy8ea14c6ab0', { limit: 10 })
+  assert.equal(out.chatId, 'group:dy8ea14c6ab0')
+  assert.equal(out.items.length, 1)
 })
 
 test('summarize：模型给空结果时降级成原话，不抛错', async () => {
