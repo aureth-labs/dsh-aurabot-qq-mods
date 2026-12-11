@@ -1,8 +1,8 @@
 {
   "id": "gitee-sync",
   "name": "Gitee 备份同步",
-  "version": "1.2.0",
-  "description": "Gitee 双向备份：拉回、模块+记忆/全量/配置/记忆四种恢复模式，以及按内容分块的增量快照",
+  "version": "2.0.0",
+  "description": "Gitee 增量快照：只推模块与记忆，单槽位 current + 内容去重块，每日自动。全量备份已停用",
   "category": "manage",
   "tags": ["备份", "恢复", "Gitee", "同步", "增量"],
   "author": "Winston",
