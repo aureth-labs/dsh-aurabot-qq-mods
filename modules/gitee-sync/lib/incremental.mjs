@@ -3,15 +3,15 @@
  *
  * 设计：
  *   chunks/<sha前2>/<sha3-4>/<sha256>   文件块（2MB 一块）
- *   snapshots/<id>/manifest.json         文件 → 块列表
- *   snapshots/index.json                 快照索引（最新在前）
+ *   snapshots/current/manifest.json      唯一一份当前清单：文件 → 块列表
+ *   snapshots/index.json                 索引（只保留 current 一条）
  *
  * 每次快照只上传远端没有的块；manifest 很小。恢复时按 manifest 把块拼回文件，
  * 再生成一个只含目标文件的 zip 交给插件 stageReceivedBackup，三种恢复模式共用同一条安全链路。
  */
 
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { humanBytes } from './archive.mjs'
@@ -21,7 +21,9 @@ import { makeZip, readZip } from './zip.mjs'
 const CHUNK_SIZE = 2 * 1024 * 1024
 const MAX_RESTORE = 1500 * 1024 * 1024
 const INDEX = 'snapshots/index.json'
-const SNAP_RE = /^snap-\d{8}-\d{6}(?:-\d+)?$/
+/** 单槽位：仓库里永远只有一份当前快照，不再按日期堆目录。 */
+const SNAPSHOT_ID = 'current'
+const SNAP_RE = /^current$/
 const MODES = ['slim', 'full', 'config', 'memory']
 const MODE_LABEL = { slim: '模块+记忆', full: '全量', config: '仅配置/模块', memory: '仅记忆' }
 const CACHE_RE = /(^|\/)(browser|edge-profile|Cache|Code Cache|GPUCache|ShaderCache|GrShaderCache|Crashpad|component_crx_cache|ProvenanceData|EdgeOnDeviceSpeechModel)(\/|$)/i
@@ -116,9 +118,6 @@ function unmaskConfigText(text, localText) {
         if (typeof own === 'string' && own) node[k] = own
         else delete node[k]
       } else if (v && typeof v === 'object') walk(v, own, depth + 1)
-      // 快照里的密钥字段可能是「空」而不是掩码（打快照时那份配置本来就没填）：
-      // 空值会把本机好用的密钥覆盖掉，等于恢复一次令牌就丢一次。这里用本机值补回。
-      else if (v === '' && typeof own === 'string' && own && SECRET_FIELD_RE.test(k)) node[k] = own
     }
   }
   walk(parsed, local)
@@ -149,11 +148,10 @@ function localStamp(date = new Date()) {
 }
 
 function snapshotId(mirrorDir) {
-  const base = 'snap-' + localStamp()
-  let id = base
-  let n = 2
-  while (existsSync(join(mirrorDir, 'snapshots', id))) id = base + '-' + n++
-  return id
+  // 固定槽位：每次覆盖同一份 manifest，旧快照目录由 createSnapshotFromZip 统一清掉。
+  // mirrorDir 参数保留给调用方兼容，不再参与 id 生成。
+  void mirrorDir
+  return SNAPSHOT_ID
 }
 
 function zipNameOf(dateText) {
@@ -236,23 +234,26 @@ export function createSnapshotFromZip({ zipPath, mirrorDir, keep = 3, onLog = ()
     skipped,
     totals: { files: files.length, bytes, chunks, newChunks, newBytes, skipped: skipped.length },
   }
-  const dir = join(mirrorDir, 'snapshots', id)
+  const snapsRoot = join(mirrorDir, 'snapshots')
+  mkdirSync(snapsRoot, { recursive: true })
+  // 单槽位：删掉历史所有按日期分的快照目录，仓库里只留 current/ 这一份清单。
+  // 块（chunks/）不动，它们本来就是内容寻址、跨快照复用的。
+  for (const name of readdirSync(snapsRoot)) {
+    if (name === id || name === 'index.json') continue
+    try { rmSync(join(snapsRoot, name), { recursive: true, force: true }) } catch { /* 下次再清 */ }
+  }
+  const dir = join(snapsRoot, id)
+  rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2))
 
-  const index = readIndex(mirrorDir)
   const summary = {
     id, createdAt: manifest.createdAt, files: files.length, bytes,
     chunks, newChunks, newBytes, source: manifest.source,
   }
-  index.snapshots = [summary, ...index.snapshots.filter((s) => s.id !== id)]
-  const kept = index.snapshots.slice(0, Math.max(1, Math.round(Number(keep) || 3)))
-  for (const old of index.snapshots.slice(kept.length)) {
-    try { rmSync(join(mirrorDir, 'snapshots', old.id), { recursive: true, force: true }) } catch { /* 下次再清 */ }
-  }
-  index.snapshots = kept
-  writeIndex(mirrorDir, index)
-  onLog(`快照 ${id}：${files.length} 个文件，新增 ${newChunks} 块 / ${humanBytes(newBytes)}`)
+  // index 只留一条，不再按 keep 保留多份历史
+  writeIndex(mirrorDir, { schema: 1, app: 'aurabot-gitee-snapshot', snapshots: [summary] })
+  onLog(`快照 ${id}：${files.length} 个文件，新增 ${newChunks} 块 / ${humanBytes(newBytes)}（已清掉旧日期快照目录）`)
   return manifest
 }
 
