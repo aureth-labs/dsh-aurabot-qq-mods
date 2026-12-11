@@ -35,27 +35,24 @@ const MAX_MERGE = 1900 * 1024 * 1024
 export default {
   id: ID,
   name: 'Gitee 备份同步',
-  version: '1.2.0',
-  api: 1,
+  version: '2.0.0',
+  api: 2,
   description: 'Gitee 双向备份：拉回、四种恢复模式、按内容分块的增量快照',
   platforms: ['*'],
   navGroup: 'system',
   defaults: {
     owner: '',
     repo: '',
-    branch: '',
+    branch: 'master',
     token: '',
-    snapshotRepo: '',
-    snapshotBranch: '',
     scopeModules: '',
+    autoSnapshot: '17:00',
   },
   settings: [
-    { key: 'owner', label: 'Gitee 用户名（留空沿用云备份设置）', type: 'text', placeholder: '如 your-name' },
-    { key: 'repo', label: '仓库名（留空沿用云备份设置）', type: 'text', placeholder: '如 aurabot-backup' },
-    { key: 'branch', label: '分支（留空用 master）', type: 'text', placeholder: 'master' },
-    { key: 'token', label: '令牌（留空沿用云备份设置）', type: 'password', hint: '只有面板里的令牌读不到时才需要在这里补一份' },
-    { key: 'snapshotRepo', label: '增量快照仓库（留空 = 备份仓库名 + -snap）', type: 'text', placeholder: '如 aurabot-backup-snap' },
-    { key: 'snapshotBranch', label: '增量快照分支（留空沿用上面分支）', type: 'text', placeholder: 'master' },
+    { key: 'owner', label: 'Gitee 用户名', type: 'text', placeholder: '如 winston021' },
+    { key: 'repo', label: '增量快照仓库名', type: 'text', placeholder: '如 aurabot-backup2-snap' },
+    { key: 'branch', label: '分支', type: 'text', placeholder: 'master' },
+    { key: 'token', label: '私人令牌（要 repo 权限）', type: 'password', hint: '只存模块设置里，不再依赖面板的「云备份」配置' },
     {
       key: 'scopeModules',
       label: '打包哪些模块状态（留空 = 上次推送的那批）',
@@ -63,50 +60,35 @@ export default {
       placeholder: '用逗号分隔，如 memory,memory-grade,anti-ai',
       hint: '只影响 modules-data 的取舍；模块代码和记忆库永远打包。留空时第一次会扫一遍 modules-data。',
     },
+    { key: 'autoSnapshot', label: '每天自动增量推送时间（HH:MM，留空关闭）', type: 'text', placeholder: '17:00', hint: '到点只做增量快照，不打包全量备份。留空则不自动跑。' },
   ],
   panel: 'panel.js',
 
   setup(api) {
     const log = api.log
+    const cleanOf = (v) => String(v ?? '').trim()
 
     // ---------- 配置 ----------
 
-    /** 面板「云备份」里填的那份 Gitee 配置；令牌被脱敏时用模块设置里的。 */
+    /** 只读模块自己的设置：这个模块只做快照，不再依赖面板「云备份」里那份全量备份配置。 */
     function remoteOf() {
-      const cfg = api.config() || {}
-      const saved = (cfg.backup && cfg.backup.remote) || {}
       const mine = api.settings() || {}
-      const pick = (a, b, fallback = '') => (String(a || '').trim() || String(b || '').trim() || fallback).trim()
-      const owner = pick(mine.owner, saved.owner)
-      const repo = pick(mine.repo, saved.repo)
-      const branch = pick(mine.branch, saved.branch, 'master')
-      // 模块设置里填了就用模块那份（设置项的说明就是「留空才沿用云备份」）。
-      // 以前反过来：优先云备份的旧令牌，导致在模块里换新令牌完全不生效。
-      let token = String(mine.token || '').trim()
-      if (!token || token.includes('*')) token = String(saved.token || '')
-      return { owner, repo, branch, token, keep: Number(saved.keep) || 3 }
+      const clean = (v) => String(v || '').trim()
+      return {
+        owner: clean(mine.owner),
+        repo: clean(mine.repo),
+        branch: clean(mine.branch) || 'master',
+        token: clean(mine.token),
+        keep: 1,
+      }
     }
 
     function requireRemote() {
       const r = remoteOf()
-      if (!r.owner || !r.repo) throw new Error('还没配置 Gitee 仓库：面板「云备份」里填好用户名和仓库名，或在模块设置里补上')
-      if (!r.token) throw new Error('没有可用的 Gitee 令牌：面板「云备份」里填一个（要 repo 权限），或在模块设置里补上')
-      if (r.token.includes('*')) throw new Error('读到的令牌是脱敏的：在模块设置里单独填一次令牌')
-      assertNotSnapshotRepo(r)
+      if (!r.owner || !r.repo) throw new Error('还没配置快照仓库：到面板「Gitee 备份同步」模块设置里填 Gitee 用户名和快照仓库名')
+      if (!r.token) throw new Error('没有可用的 Gitee 令牌：到模块设置里填一个私人令牌（要 repo 权限）')
+      if (r.token.includes('*')) throw new Error('模块设置里的令牌是脱敏的：重新填一次明文令牌')
       return r
-    }
-
-    /** 备份仓库和快照仓库撞车时，备份清单会去快照仓里找 backups/ 目录，永远为空。 */
-    function assertNotSnapshotRepo(r) {
-      const mine = api.settings() || {}
-      const snapRepo = String(mine.snapshotRepo || '').trim()
-      if (snapRepo && snapRepo === r.repo) {
-        throw new Error(
-          `仓库填错了：模块设置里的「增量快照仓库」和「备份仓库」都是 ${r.repo}。`
-          + `快照仓只有 snapshots/ 和 chunks/，没有 backups/ 目录，所以备份清单一定是空的。`
-          + `把模块设置里的「仓库名」改成真正存备份 zip 的那个仓库（比如 ${snapRepo.replace(/-snap$/, '')}），快照仓保持 ${snapRepo}。`,
-        )
-      }
     }
 
     /** 凭据助手脚本：内容固定，账号和令牌都从环境变量取。 */
@@ -155,14 +137,8 @@ export default {
         writeFileSync(join(api.dataDir(), 'scope.json'), JSON.stringify({ modules, at: new Date().toISOString() }, null, 2))
       } catch { /* 记不住不影响这次打包 */ }
     }
-    /** 增量快照单独一个仓库：旧全量包会把同一个仓撑过 Gitee 1GB 配额。 */
-    const snapshotRemoteOf = () => {
-      const base = remoteOf()
-      const mine = api.settings() || {}
-      const repo = String(mine.snapshotRepo || '').trim() || `${base.repo}-snap`
-      const branch = String(mine.snapshotBranch || '').trim() || base.branch
-      return { ...base, repo, branch }
-    }
+    /** 这个模块只操作快照仓库，设置里的 repo 就是快照仓，没有二级概念。 */
+    const snapshotRemoteOf = () => remoteOf()
     const snapMirrorDir = (r) => join(homedir(), '.aurabot', 'gitee-snapshots', r.owner, r.repo)
     const readLocalConfig = () => {
       try { return readFileSync(join(dataRoot(), 'config.json'), 'utf8') } catch { return '' }
@@ -177,12 +153,9 @@ export default {
       return items.filter((x) => DIR_RE.test(x.dir) && ZIP_RE.test(x.zip))
     }
 
-    /** 远端有快照、没备份时补一句人话，别让人对着空列表干猜。 */
+    /** 全量备份已停用，没有备份仓可查。 */
     function hintWhenEmpty() {
-      const r = remoteOf()
-      if (!r.owner || !r.repo) return ''
-      if (r.repo === String((api.settings() || {}).snapshotRepo || '').trim()) return ''
-      return `（当前备份仓库是 ${r.owner}/${r.repo}；如果备份其实在另一个仓库，把模块设置里的「仓库名」改过去。）`
+      return '全量备份已停用：快照走「快照列表 / 快照恢复」。'
     }
 
     /** 序号（1 = 最新）或日期片段 → 备份条目。 */
@@ -418,6 +391,43 @@ export default {
       }
     }
 
+    // ---------- 每日自动增量 ----------
+
+    /** 每天到点只跑增量快照。全量备份已停用，不再打包 1GB 级 zip。 */
+    const autoStateFile = () => join(api.dataDir(), 'auto-snapshot.json')
+    const autoLastDay = () => {
+      try { return String(JSON.parse(readFileSync(autoStateFile(), 'utf8')).day || '') } catch { return '' }
+    }
+    let autoRunning = false
+    /** 每分钟检查一次：到点且当天没跑过就跑。用 every 而不是 later，
+     *  模块被文件改动反复重载时不会堆积多个定时器，也不会错过窗口。 */
+    api.every(60 * 1000, () => {
+      if (autoRunning) return
+      const raw = String((api.settings() || {}).autoSnapshot ?? '17:00').trim()
+      if (!raw || raw.toLowerCase() === 'off') return
+      const m = /^(\d{1,2}):(\d{2})$/.exec(raw)
+      if (!m) return
+      const target = Number(m[1]) * 60 + Number(m[2])
+      const now = new Date()
+      const cur = now.getHours() * 60 + now.getMinutes()
+      if (cur < target) return
+      void runAuto()
+    }, 'gitee-sync 每日增量')
+    async function runAuto() {
+      const today = new Date().toISOString().slice(0, 10)
+      if (autoRunning || autoLastDay() === today) return
+      autoRunning = true
+      try {
+        const r = await snapshotCreate()
+        writeFileSync(autoStateFile(), JSON.stringify({ day: today, at: new Date().toISOString(), snapshot: r.snapshot }))
+        log.info(`每日自动增量完成：${r.snapshot}（新增 ${r.newChunks} 块 / ${humanBytes(r.newBytes)}）`)
+      } catch (error) {
+        log.warn('每日自动增量失败：' + String(error?.message || error))
+      } finally {
+        autoRunning = false
+      }
+    }
+
     // ---------- 命令 ----------
 
     api.command({
@@ -469,14 +479,9 @@ export default {
     api.command({
       name: '备份推送',
       aliases: ['云备份推送'],
-      desc: '把本机最新备份推到 Gitee 私有仓库',
+      desc: '（已停用）全量备份推送',
       async run() {
-        try {
-          const r = await push()
-          return r.message
-        } catch (error) {
-          return '推送失败：' + error.message
-        }
+        return '全量备份已停用：现在只做增量快照。发「快照推送」或到面板「Gitee 备份同步 → 生成并推送」。'
       },
     })
 
@@ -556,8 +561,8 @@ export default {
       return {
         ok: true,
         remote: { owner: r.owner, repo: r.repo, branch: r.branch, hasToken: Boolean(r.token) },
-        snapshot: { repo: snapshotRemoteOf().repo, branch: snapshotRemoteOf().branch },
-        mirror: existsSync(join(mirrorDir(), '.git')),
+        snapshot: { repo: r.repo, branch: r.branch },
+        mirror: existsSync(join(snapMirrorDir(r), '.git')),
         scope: scopeModules(),
         modes: MODE_LABEL,
         modeHints: MODE_PICK_HINT,
@@ -578,7 +583,7 @@ export default {
       return pull(b?.name || '', { restore: true, mode: b?.mode || 'slim' })
     }), { access: 'panel' })
 
-    api.route('/push', () => guard(push), { access: 'panel' })
+    api.route('/push', () => guard(async () => ({ ok: false, message: '全量备份已停用，请用「生成并推送增量快照」' })), { access: 'panel' })
 
     api.route('/snapshot/list', () => guard(snapshotList), { access: 'panel' })
     api.route('/snapshot/create', () => guard(snapshotCreate), { access: 'panel' })
@@ -587,13 +592,44 @@ export default {
       return snapshotRestore(b?.id || b?.name || '', b?.mode || 'slim')
     }), { access: 'panel' })
 
-    log.info('Gitee 备份同步模块已就绪：命令「备份列表 / 备份拉取 / 备份恢复 / 备份推送 / 快照推送 / 快照列表 / 快照恢复」')
+    // 一次性迁移：旧设置把仓库拆成「备份仓 + snapshotRepo」两份，令牌还放在面板云备份里。
+    // 现在只认模块设置里的快照仓，把这些值搬过来。用宿主 API 写，避免磁盘改动被内存写回。
+    try {
+      const mine = api.settings() || {}
+      const saved = (api.config()?.backup?.remote) || {}
+      const patch = {}
+      // 这个模块只做快照：repo 必须是快照仓，不能是旧的全量备份仓。
+      const wantRepo = cleanOf(mine.snapshotRepo) || (cleanOf(saved.repo) ? cleanOf(saved.repo) + '-snap' : '')
+      if (wantRepo && cleanOf(mine.repo) !== wantRepo) patch.repo = wantRepo
+      if (!cleanOf(mine.branch)) patch.branch = cleanOf(saved.branch) || 'master'
+      if (!cleanOf(mine.token) && cleanOf(saved.token) && !cleanOf(saved.token).includes('*')) patch.token = cleanOf(saved.token)
+      if (Object.keys(patch).length) {
+        api.saveSettings(patch)
+        log.info(`已迁移快照仓设置到模块：${Object.keys(patch).join('、')}（不再依赖面板「云备份」配置）`)
+      }
+    } catch (error) {
+      log.warn('迁移快照仓设置失败：' + String(error?.message || error))
+    }
+
+    // 全量备份停用：不再提供自动/手动全量推送入口，只保留增量。
+    // 关键：必须在宿主内用 api.setConfig 关掉 backup.remote.enabled——
+    // 只改磁盘上的 config.json 会被运行中的内存配置在下次保存时写回 true。
+    // setConfig 走宿主的 publishConfig，会同时更新内存、落盘并重排全量定时器。
+    try {
+      if (api.config()?.backup?.remote?.enabled) {
+        api.setConfig((cfg) => ({ ...cfg, backup: { ...(cfg.backup || {}), remote: { ...(cfg.backup?.remote || {}), enabled: false } } }))
+        log.info('已关闭全量云备份（backup.remote.enabled=false），只保留每日增量快照')
+      }
+    } catch (error) {
+      log.warn('关闭全量云备份失败：' + String(error?.message || error))
+    }
+    log.info('Gitee 备份同步模块已就绪：快照仓 ' + (snapshotRemoteOf().owner || '?') + '/' + (snapshotRemoteOf().repo || '?') + '；命令「快照推送 / 快照列表 / 快照恢复」；全量备份已停用，每天自动只做增量')
 
     return {
       list: listRemote,
       pull,
-      push,
-      dispose() { /* 无定时器、无长连接，不需要收尾 */ },
+      push: async () => ({ ok: false, message: '全量备份已停用：现在只做增量快照（命令「快照推送」，或面板「生成并推送」）' }),
+      dispose() { /* api.later 由宿主托管，不需要手动清理 */ },
     }
   },
 }
