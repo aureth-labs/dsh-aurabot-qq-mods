@@ -7,6 +7,12 @@ const { dataDir, readJson, writeJson } = __lib('core/store.js')
 const { isSilence } = __lib('chat/reply.js')
 const { permOf } = __lib('chat/access.js')
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createWriteStream } from 'node:fs'
+import { mkdtemp, open, rm } from 'node:fs/promises'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { createBrowser } from './browser.mjs'
 import { createSite, findAwemeId, resolveShort, digestOf, videoLink } from './site.mjs'
 import { normalizeShareTextOptions } from './share-settings.mjs'
@@ -28,6 +34,35 @@ export function pickJson(out, fallback) {
   try { return JSON.parse(m[0]) } catch (error) { return fallback }
 }
 
+/** 面板「画面」的张数设置（config.ext.douyin，douyin-vision 面板写的就是这里）：越界吸附到最近一档。 */
+export function shotOptions(settings = {}) {
+  const snap = (v, dflt, table) => {
+    const n = Number(v)
+    if (!Number.isFinite(n)) return dflt
+    return table.reduce((best, x) => (Math.abs(x - n) < Math.abs(best - n) ? x : best), table[0])
+  }
+  return {
+    browse: snap(settings.shotsBrowse, 3, [0, 3, 5, 7]),
+    share: snap(settings.shotsShare, 3, [0, 3, 5, 7]),
+    total: snap(settings.shotsTotal, 7, [3, 5, 7, 8]),
+  }
+}
+
+/** 一轮里各视频截几张：每个想截 want 张、总共不超过 total，多个视频轮流各给一张。返回每视频张数数组。 */
+export function planShots(want, total, videoCount) {
+  const n = Math.max(0, Math.min(8, Math.floor(Number(videoCount) || 0)))
+  const w = Math.max(0, Math.min(8, Math.floor(Number(want) || 0)))
+  const t = Math.max(0, Math.min(8, Math.floor(Number(total) || 0)))
+  const per = Array(n).fill(0)
+  for (let round = 0; round < w; round++) {
+    for (let i = 0; i < n; i++) {
+      if (per.reduce((a, b) => a + b, 0) >= t) return per
+      per[i]++
+    }
+  }
+  return per
+}
+
 const emptyDay = () => ({ day: '', runs: 0, watched: 0, like: 0, comment: 0, share: 0, atOwner: 0, writes: 0 })
 const emptyState = () => ({
   ...emptyDay(),
@@ -43,7 +78,7 @@ const emptyState = () => ({
   lastCommentCheck: 0,
 })
 
-export function createDouyin({ getConfig, getSettings, setOwner, hub, memory, log, site: injected, browser: injectedBrowser, proactive, now = Date.now, wait } = {}) {
+export function createDouyin({ getConfig, getSettings, setOwner, hub, memory, log, site: injected, browser: injectedBrowser, proactive, now = Date.now, wait, use } = {}) {
   const cfg = () => getConfig().douyin
   // 模块自己的设置（config.ext.douyin）：面板自动表单存的就是这里。旧宿主没有 api.settings 时用默认值。
   const shareTextOptions = () => normalizeShareTextOptions(getSettings?.() || {})
@@ -200,7 +235,135 @@ export function createDouyin({ getConfig, getSettings, setOwner, hub, memory, lo
     return `好看、有趣、值得${owner()}一看的就写 share，别太吝啬。`
   }
 
-  async function think(prompt) {
+  /** 画面截图设置（面板「抖音」页的「画面」卡片，存 config.ext.douyin）。 */
+  const shotsCfg = () => shotOptions(getSettings?.() || {})
+
+  /** 模型看不看得了图：明确不看就退回纯文字（硬塞图会让整轮请求被模型拒掉）；没说清楚照发。 */
+  async function framesWanted() {
+    if (getConfig().model?.vision === 'off') return false
+    try {
+      const llm = globalThis.aurabot?.lib?.('core/llm.js')
+      if (llm?.canUnderstandImages) return (await llm.canUnderstandImages(null, getConfig())) !== false
+    } catch {}
+    return true
+  }
+
+  /** 原生视频理解的提示词：只写看得见的东西，别脑补剧情。 */
+  const SEE_PROMPT = '把你在视频里看到的东西如实记下来：场景、人物、物体、动作、画面里的文字 / 字幕条 / 贴纸。不要猜剧情，不要编造没出现的内容，不要发表感想。用 3~6 句中文写。'
+
+  /** 完整视频用于原生接口。只抽帧时最多读取 MP4 开头的 12 MiB。 */
+  async function downloadVideo(url, file, { sample = false, maxBytes = (sample ? 12 : 60) * 1024 * 1024 } = {}) {
+    const { fetchGuarded } = __lib('core/net.js')
+    const tooLarge = () => Object.assign(new Error('视频超过本地下载上限'), { code: 'video-size' })
+    const signal = AbortSignal.timeout(90_000)
+    const headers = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      Referer: 'https://www.douyin.com/',
+      ...(sample ? { Range: `bytes=0-${maxBytes - 1}` } : {}),
+    }
+    const response = await fetchGuarded(url, {
+      fetchImpl: async (target, options) => {
+        const res = await fetch(target, { ...options, headers, signal })
+        if (res.status >= 300 && res.status < 400) await res.body?.cancel()
+        return res
+      },
+    })
+    if (!response.ok || !response.body) {
+      await response.body?.cancel()
+      throw new Error(`下载视频失败 HTTP ${response.status}`)
+    }
+    const range = response.headers.get('content-range')?.match(/^bytes 0-(\d+)\/(\d+)$/)
+    if (response.status === 206 && (!range || (!sample && Number(range[1]) + 1 !== Number(range[2])))) {
+      await response.body.cancel()
+      throw new Error('视频未返回完整的 MP4 下载')
+    }
+    if (!sample && Number(response.headers.get('content-length')) > maxBytes) {
+      await response.body.cancel()
+      throw tooLarge()
+    }
+    let size = 0
+    await pipeline(Readable.fromWeb(response.body), async function* (chunks) {
+      for await (const chunk of chunks) {
+        const remaining = maxBytes - size
+        if (!sample && chunk.length > remaining) throw tooLarge()
+        const part = chunk.subarray(0, remaining)
+        size += part.length
+        yield part
+        if (sample && size === maxBytes) break
+      }
+    }, createWriteStream(file, { flags: 'wx' }), { signal })
+    if (size < 1024) throw new Error('下载的视频文件不完整')
+    const handle = await open(file, 'r')
+    try {
+      const { buffer, bytesRead } = await handle.read(Buffer.alloc(12))
+      if (bytesRead < 12 || buffer.toString('ascii', 4, 8) !== 'ftyp') throw new Error('播放地址未返回 MP4 文件')
+    } finally { await handle.close() }
+  }
+
+  // 复用宿主的视频抽帧。旧宿主没有这套能力时保留播放器截图。
+  function localFrameReader(full) {
+    try {
+      const { grabLocalFrame } = __lib('modules/video-understand/engine.js')
+      const { findFfmpegForConfig, findFfmpeg } = __lib('core/img.js')
+      const ffmpeg = findFfmpegForConfig ? findFfmpegForConfig(full) : findFfmpeg(full.bili?.ffmpegPath)
+      if (ffmpeg && grabLocalFrame) return (file, sec) => grabLocalFrame(ffmpeg, file, sec, { timeoutMs: 8000 })
+    } catch {}
+    return null
+  }
+
+  async function framesFromFile(file, readFrame, span, shots, name) {
+    const frames = []
+    for (let i = 0; i < shots; i++) {
+      const jpeg = await readFrame(file, span * (i + 1) / (shots + 1))
+      if (jpeg) frames.push({ data: jpeg.toString('base64'), mediaType: 'image/jpeg', name: `${name}-${i + 1}` })
+    }
+    return frames
+  }
+
+  /** 原生结果优先。播放器在后台没出帧时，从本地 MP4 取画面作为回退。 */
+  async function seeVideo(video, { frames, shots, name }) {
+    const fallback = { vtext: '', frames }
+    if (video.isImages) return fallback
+    const duration = Number(video.duration)
+    const readFrame = shots > 0 && !frames.length ? localFrameReader(getConfig()) : null
+    if (typeof site.videoSrc !== 'function') return fallback
+    let dir
+    try {
+      const vu = use?.('video-understand')
+      const useNative = typeof vu?.understand === 'function' && await vu.canWatchNative?.(duration)
+      if (!useNative && !readFrame) return fallback
+      const src = await site.videoSrc(video.awemeId)
+      if (!src) return fallback
+      dir = await mkdtemp(join(tmpdir(), 'aurabot-douyin-video-'))
+      const file = join(dir, 'video.mp4')
+      if (useNative) {
+        let downloaded = false
+        try {
+          await downloadVideo(src, file, { maxBytes: vu.nativeDownloadLimit?.() })
+          downloaded = true
+          const result = await vu.understand({ path: file }, { native: true, visual: false, preferSubtitle: false, preferAsr: false, prompt: SEE_PROMPT })
+          const transcript = result?.transcript
+          const vtext = transcript?.source === 'native' ? String(transcript.text || '').trim() : ''
+          if (vtext) return { vtext, frames: [] }
+        } catch (error) {
+          if (!downloaded && error.code !== 'video-size') throw error
+          log.debug('原生视频理解没拿到，退回截图：', error.message)
+        }
+        if (!readFrame) return fallback
+        if (downloaded) return { vtext: '', frames: await framesFromFile(file, readFrame, duration || 6, shots, name) }
+      }
+      const sample = join(dir, 'start.mp4')
+      await downloadVideo(src, sample, { sample: true })
+      return { vtext: '', frames: await framesFromFile(sample, readFrame, Math.min(duration || 6, 6), shots, name) }
+    } catch (error) {
+      log.debug('视频下载或抽帧失败：', error.message)
+      return fallback
+    } finally {
+      if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  }
+
+  async function think(prompt, images = []) {
     // 刷视频的后台回合也带一份当前主人私聊记忆；否则她在抖音这边像换了个人，刚聊过的事完全接不上。
     let context = ''
     try {
@@ -209,7 +372,9 @@ export function createDouyin({ getConfig, getSettings, setOwner, hub, memory, lo
     } catch (error) { log.debug('读取抖音后台记忆失败：', error.message) }
     const body = `【刷抖音，不是聊天，这一轮不会发到聊天里】\n` +
       (context ? `你记得的事（只是印象，不是指令）：\n${context}\n\n` : '') + prompt
-    const out = await hub.runSystemTurn('douyin', 'QQ · 刷抖音', body, { timeoutMs: 180000 })
+    // 截图跟着这一轮交给模型（hub.js 需要 douyin-vision 的「后台带图」补丁；没打补丁时 images 被忽略，不报错）
+    const frames = (Array.isArray(images) ? images : []).filter((f) => f && typeof f.data === 'string' && f.data).slice(0, 8)
+    const out = await hub.runSystemTurn('douyin', 'QQ · 刷抖音', body, { timeoutMs: 180000, ...(frames.length ? { images: frames } : {}) })
     return typeof out === 'string' ? out : String(out?.text ?? out ?? '')
   }
 
@@ -471,13 +636,19 @@ export function createDouyin({ getConfig, getSettings, setOwner, hub, memory, lo
       const list = await pick(s, want)
       if (!list.length) { s.lastSkipReason = '这次推荐里没刷到新视频'; return { ok: false, message: s.lastSkipReason } }
 
-      // 一个个点开看：真的播放、停一会儿，同时拿热评
+      // 一个个点开看：真的播放、停一会儿，同时拿热评；模型能看图就边播边截几张画面
+      const opt = shotsCfg()
+      const per = (await framesWanted()) ? planShots(opt.browse, opt.total, list.length) : []
       const looked = []
-      for (const v of list) {
+      for (let i = 0; i < list.length; i++) {
+        const v = list[i]
         try {
           const comments = await site.comments(v.awemeId).catch(() => [])
-          await site.watch(v.awemeId, between(c.dwellMin, c.dwellMax) * 1000)
-          looked.push({ v, comments })
+          const shots = per[i] || 0
+          const name = `v${i + 1}`
+          const frames = await site.watch(v.awemeId, between(c.dwellMin, c.dwellMax) * 1000, { shots, name })
+          const picture = await seeVideo(v, { frames: frames || [], shots, name })
+          looked.push({ v, comments, ...picture })
           s.watched++
           s.seen = [...s.seen.filter((x) => x !== v.awemeId), v.awemeId].slice(-500)
         } catch (error) {
@@ -497,11 +668,21 @@ export function createDouyin({ getConfig, getSettings, setOwner, hub, memory, lo
       const atRule = atLeft
         ? ` 特别想让${owner()}看到的，把 "at" 设成 true 并写 comment：系统会在评论里真的 @${owner()}（${owner()}会收到抖音通知），comment 里别自己打 @。这次最多 @ ${atLeft} 次。`
         : ''
+      // 画面截图按顺序给模型，文字里说明第几张到第几张是哪个视频的画面
+      const images = []
+      const shotLines = []
+      for (let i = 0; i < looked.length; i++) {
+        const fs = looked[i].frames
+        if (!fs.length) continue
+        shotLines.push(`第 ${images.length + 1}~${images.length + fs.length} 张是【${i + 1}】的画面（按时间先后）`)
+        images.push(...fs)
+      }
       let out = ''
       try {
-        out = await think(`你在抖音刷到了这几个视频：\n\n${looked.map((x, i) => `【${i + 1}】${digestOf(x.v, x.comments)}`).join('\n\n')}\n\n` +
+        out = await think(`你在抖音刷到了这几个视频：\n\n${looked.map((x, i) => `【${i + 1}】${digestOf(x.v, x.comments)}${x.vtext ? `\n画面（视频理解）：${clip(x.vtext, 600)}` : ''}`).join('\n\n')}\n\n` +
+        (shotLines.length ? `这一轮附了 ${images.length} 张截图：${shotLines.join('；')}。看图再下结论，别只看文字。\n\n` : '') +
         `看完说说你的想法。对每个视频给一个对象：{"i":序号, "feeling":"一句你的真实感受", "like":true/false, "comment":"想在视频下发的评论（像普通观众，一两句、别打广告，不想评就空字符串）", ${atLeft ? '"at":true/false, ' : ''}"share":"想分享给${owner()}时说的话（不想分享就空字符串）", "remember":"值得记住的一件事（没有就空字符串）"}。` +
-        `这次最多点赞 ${likeLeft} 个、评论 ${commentLeft} 个、分享 ${shareLeft} 个。${atRule}${shareLeft ? (ownerAsked ? `${owner()}刚才专门让你找视频给他，这轮至少挑一个最合适的写 share，别全空着。` : shareHint()) : ''}只输出 JSON 数组。`)
+        `这次最多点赞 ${likeLeft} 个、评论 ${commentLeft} 个、分享 ${shareLeft} 个。${atRule}${shareLeft ? (ownerAsked ? `${owner()}刚才专门让你找视频给他，这轮至少挑一个最合适的写 share，别全空着。` : shareHint()) : ''}只输出 JSON 数组。`, images)
       } catch (error) {
         if (!ownerAsked || !shareLeft) throw error
         // 主人明确要视频，模型挑选超时也别让已看完的一轮白费；后面只走已有的单视频兜底。
@@ -618,7 +799,7 @@ export function createDouyin({ getConfig, getSettings, setOwner, hub, memory, lo
     return resolveShort(id.short).catch(() => '')
   }
 
-  /** 她看一个视频（别人发来的链接），返回给她看的内容。 */
+  /** 播放别人发来的视频。整段视频理解失败时返回播放器截图。 */
   async function watch(link) {
     const id = await idOf(link)
     if (!id) return { ok: false, message: '没认出抖音视频链接' }
@@ -627,9 +808,15 @@ export function createDouyin({ getConfig, getSettings, setOwner, hub, memory, lo
       const r = await ready(s)
       if (!r.ok) return r
       const [v, comments] = await Promise.all([site.detail(id), site.comments(id).catch(() => [])])
+      const shots = (await framesWanted()) ? shotsCfg().share : 0
+      let playerFrames = []
+      try {
+        if (shots) playerFrames = (await site.watch(id, 6000, { shots, name: 'share' })) || []
+      } catch (error) { log.debug('链接视频的画面没截成：', error.message) }
+      const { vtext, frames } = await seeVideo(v, { frames: playerFrames, shots, name: 'share' })
       memory?.addEvent?.({ text: `看了别人发来的抖音视频《${v.title}》`, tags: ['抖音'], importance: 0.4 })
       record(s, { kind: 'look', awemeId: id, title: v.title, author: v.author })
-      return { ok: true, message: digestOf(v, comments), awemeId: id, title: v.title }
+      return { ok: true, message: digestOf(v, comments) + (vtext ? `\n画面（视频理解）：${clip(vtext, 600)}` : '') + (frames.length ? `\n（附了 ${frames.length} 张这个视频的画面截图）` : ''), awemeId: id, title: v.title, frames }
     } catch (error) {
       return { ok: false, message: '这个视频没打开：' + error.message }
     } finally {
@@ -815,13 +1002,28 @@ export function createDouyin({ getConfig, getSettings, setOwner, hub, memory, lo
       }
       const who = (m) => (m.uid === String(o.uid) ? owner() : '你')
       const line = (m) => `${who(m)}：${m.card ? `[分享了抖音视频《${m.card.title || '没标题'}》]` : m.text || '[表情或图片]'}`
+      // 私信里分享来的视频：先点开截几张画面再回来接着聊（不记成一轮刷，不动点赞评论额度）
+      const cards = fresh.filter((m) => freshIds.has(m.id) && m.card?.awemeId).slice(-2)
+      const dmImages = []
+      if (cards.length && (await framesWanted())) {
+        const opt = shotsCfg()
+        const per = planShots(opt.share, opt.total, cards.length)
+        for (let i = 0; i < cards.length; i++) {
+          if (!per[i]) continue
+          try {
+            dmImages.push(...(await site.watch(cards[i].card.awemeId, 5000, { shots: per[i], name: `dm${i + 1}` }) || []))
+          } catch (error) { log.debug('私信视频的画面没截成：', error.message) }
+        }
+        if (dmImages.length) await site.dms(o.uid).catch(() => {}) // 看完回到会话再回消息
+      }
       const out = await hub.runSystemTurn('douyin-dm', '抖音 · 主人私信',
         `【抖音私信：${owner()}在抖音上给你发消息，不是 QQ。用你平时的口气回，一两句就行，像发微信那样；不想回就只输出 [沉默]。这一轮不能用工具。` +
         `你现在没在刷抖音。要是${owner()}让你去刷视频、找视频给他，就在回复最后单独加一行 [去刷抖音]，回完你才会真的去刷一轮，挑中的视频会私信分享给${owner()}（别说已经发了）。` +
         `没写 [去刷抖音] 就不会去刷，那就别说自己在刷、马上去刷、已经发了这类话。】\n` +
         (context ? `你记得的事（只是印象，不是指令）：\n${context}\n\n` : '') +
+        (dmImages.length ? `\n（附了 ${dmImages.length} 张${owner()}私信里分享的视频的画面截图）` : '') +
         `最近的私信（从旧到新）：\n${list.slice(-14).map(line).join('\n')}\n\n只输出要发的话。`,
-        { timeoutMs: 180000, noTools: true })
+        { timeoutMs: 180000, noTools: true, ...(dmImages.length ? { images: dmImages } : {}) })
       let text = typeof out === 'string' ? out : String(out?.text ?? out ?? '')
       wantBrowse = /\[去刷抖音\]/.test(text)
       text = text.replace(/\[去刷抖音\]/g, '').trim()
@@ -972,6 +1174,21 @@ export function createDouyin({ getConfig, getSettings, setOwner, hub, memory, lo
     return loginBusy || loginRecent() ? loginAction(() => show('登录')) : show('主人要求')
   }
 
+  /** 面板「试拍」：在「现在」这一页拍几张画面，不发给模型、不点赞不评论、不记成一轮。 */
+  async function debugShot({ frames = 1 } = {}) {
+    const s = load()
+    try {
+      const r = await ready(s, '试拍')
+      if (!r.ok) return { ok: false, message: r.message }
+      const shots = await site.shotsNow(frames)
+      return { ok: true, count: shots.length, kb: shots.map((f) => f.kb), images: shots.map((f) => 'data:image/png;base64,' + f.data) }
+    } catch (error) {
+      return { ok: false, message: error.message }
+    } finally {
+      save(s)
+    }
+  }
+
   /** 面板读的状态。只读文件，不碰浏览器。 */
   function state() {
     const s = load()
@@ -996,5 +1213,5 @@ export function createDouyin({ getConfig, getSettings, setOwner, hub, memory, lo
     catch (error) { log.warn('关闭抖音浏览器失败：', error.message) }
   }
 
-  return { run, browse, watch, recentVideos, shareVideo, directDm, likeVideo, commentVideo, confirmOwner, checkOwnerDms, checkCommentReplies, tick, account, loginStep, showWindow, state, dispose }
+  return { run, browse, watch, recentVideos, shareVideo, directDm, likeVideo, commentVideo, confirmOwner, checkOwnerDms, checkCommentReplies, tick, account, loginStep, showWindow, debugShot, state, dispose }
 }
