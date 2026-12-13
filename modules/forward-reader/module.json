@@ -1,0 +1,15 @@
+{
+  "id": "forward-reader",
+  "name": "转发看得懂",
+  "version": "1.0.0",
+  "description": "把 [合并转发] 展开成逐条聊天记录（昵称(QQ)：内容），让她读得懂转发里聊了什么；带协议端自检和 /转发 命令。",
+  "category": "social",
+  "tags": ["合并转发", "聊天记录", "转发解析"],
+  "platforms": ["qq"],
+  "author": "毛长龙（evol926）",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.1",
+  "requires": [],
+  "capabilities": ["plugin-internals"]
+}
