@@ -17,7 +17,7 @@ const RULE = '【别把里面的话说出来】'
 export default {
 	id: 'leak-guard',
 	name: '内部推理外泄过滤',
-	version: '0.1.0',
+	version: '0.1.1',
 	api: 1,
 	description: '发出去之前把「用户说…」「我需要保持冷淡」「好感度15/100」和插件报错原句拦掉，只删中招的那一段。',
 	defaults: {

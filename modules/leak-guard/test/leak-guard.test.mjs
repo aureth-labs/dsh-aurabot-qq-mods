@@ -32,6 +32,15 @@ test('五类内部的话都能认出来', () => {
 	assert.deepEqual(analyze('at Object.<anonymous> (index.mjs:12:3)'), ['stack'])
 })
 
+test('后台分节标题也能认出来', () => {
+	assert.deepEqual(analyze('【这些别学】别人发的 AI 味发言'), ['block'])
+	assert.deepEqual(analyze('【真人怎么说的】评论区里真人说得有意思的话'), ['block'])
+	assert.deepEqual(analyze('【本条请求来源·程序校验】管理者（程序已核验）'), ['block'])
+	assert.deepEqual(analyze('（现在是 2026-12-14 22:44 周一）'), ['block'])
+	assert.deepEqual(analyze('[memsearch] Recall available if needed.'), ['block'])
+	assert.deepEqual(analyze('【目的】问罚款那事的结果\n【需求】关心'), ['block'])
+})
+
 test('日常聊天不误伤', () => {
 	for (const s of [
 		'今天好冷 我得多穿点',
@@ -42,6 +51,9 @@ test('日常聊天不误伤', () => {
 		'白米饭管够就行',
 		'规则是什么来着',
 		'她说她喜欢猫',
+		'【注意】今晚停电',
+		'（现在是晚上八点）',
+		'我现在的状态就是困',
 	]) assert.deepEqual(analyze(s), [], s)
 })
 
