@@ -1,0 +1,14 @@
+{
+  "id": "artifact-sim",
+  "name": "圣遗物模拟器",
+  "version": "1.0.0",
+  "description": "群里和私聊发口令就能刷五星圣遗物、强化、重塑和看双爆分仓库；不经过模型，带图片卡片",
+  "category": "social",
+  "tags": ["圣遗物", "原神", "抽卡", "强化", "模拟器"],
+  "author": "gsxiaoxiao",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem"]
+}
