@@ -45,7 +45,7 @@ import {
 } from './lib/population.js'
 import {
   defaultState, normalize, tick, moveShe, travel, tripInfo, snapshot, lookAround, npcsHere, peopleIn, describeTime, routineAt, ambient,
-  rememberNpcFact,
+  rememberNpcFact, queueNpcTrip,
 } from './lib/world.js'
 import {
   autoCare, eat, feel, menuOf, canEat, advance, grantMoney, ALLOWANCE, START_MONEY,
@@ -55,7 +55,7 @@ import {
   parseModelChoice, formatModelChoice, isTownSystemChat, makeResolver, stillAvailable,
 } from './lib/model.js'
 
-const VERSION = '0.10.31'
+const VERSION = '0.10.37'
 const HOUR_LIMIT = 80      // 每小时最多让 NPC 说这么多句；超了就用本地台词
 
 /**
@@ -93,8 +93,9 @@ export function townWorldRules(city = activeCity()) {
         '主人说「给你零用钱 / 转你钱 / 拿去买点吃的」，用 give_pocket_money 真收下，别只嘴上谢；钱会进钱包，也会记进今天的经历。',
         '有人问你「在哪 / 旁边有谁 / 在干嘛」，按每轮开头那段【你现在在……】说，别说这以外的地方，也别编旅行、外地、别的城市。',
         '想走动用 walk_to，想出门用 go_place，想跟人说话用 talk_to，看周围用 look_around。',
-        'talk_to 不只限眼前的人：约同学或熟邻居，人不在身边就打电话/发消息，别因为「这片没她」就说约不了，更别替对方编回答。',
-        '主人说「约谁在哪儿见」「一起去哪玩」，用 meet_up：约谁、什么时候、在哪、做什么。对方答应才算约成，到点你们会真的在那个地方碰上；对方推掉就照实说，别说成约好了。',
+        'talk_to 只传话、闲聊、问事，不负责定约：人不在身边也能打电话/发消息，但哪怕对方回「好」，也只是留下一句对话，不会把人约过来。',
+        '主人说「约谁在哪儿见」「邀请她来家里玩」「叫谁来」「一起去哪玩」，一律用 meet_up，不要只用 talk_to 传话。没说具体时间就填「下午」或 +60，没说地点就按话里的意思填（来家里=家）。',
+        'meet_up 要写清约谁、什么时候、在哪、做什么。对方答应才算约成，到点你们会真的在那个地方碰上；对方推掉就照实说，别说成约好了。',
         '跟城里的人说话，是说给对方的，不是说给主人的。聊完就回到主人这边：主人问什么答什么，别把刚才那场对话接着往下说。',
         '主人问起邻居刚才说了什么，按每轮开头【刚跟邻居聊过】转述；那里没写就说不知道或再去问问，别替邻居编答案。',
         '遇到【眼下有件事】就用 choose 选一个；没有那一段就说明此刻没事。你每天晚上会在房间写日记。',
@@ -109,7 +110,8 @@ export function townWorldRules(city = activeCity()) {
         '这个世界有真实的天气，会下雨下雪。下雨下雪天公园里没什么人，晚上也一样。',
         '有人问你「在哪 / 旁边有谁 / 在干嘛」，按每轮开头那段【你现在在自己的蓝汐小镇里】说，别说这三个以外的地方，也别编旅行、外地、别的城市。',
         '想走动用 walk_to，想换地方用 go_place，想跟人说话用 talk_to，看周围用 look_around。',
-        '主人说「约谁在哪儿见」「一起去哪玩」，用 meet_up：约谁、什么时候、在哪、做什么。对方答应才算约成，到点你们会真的在那个地方碰上；对方推掉就照实说，别说成约好了。',
+        'talk_to 只传话、闲聊、问事，不负责定约：对方回「好」也只留一句对话，不会把人约过来。',
+        '主人说「约谁在哪儿见」「邀请她来家里玩」「叫谁来」「一起去哪玩」，一律用 meet_up，不要只用 talk_to 传话。没说时间就填「下午」或 +60，没说地点就按话里的意思填（来家里=家）。对方答应才算约成，到点你们会真的碰上。',
         '跟城里的人说话，是说给对方的，不是说给主人的。聊完就回到主人这边：主人问什么答什么，别把刚才那场对话接着往下说。',
         '主人问起邻居刚才说了什么，按每轮开头【刚跟邻居聊过】转述；那里没写就说不知道或再去问问，别替邻居编答案。',
         '遇到【眼下有件事】就用 choose 选一个；没有那一段就说明此刻没事。你每天晚上会在房间写日记，被问到今天过得怎么样可以照实说。',
@@ -179,15 +181,20 @@ export function shouldInjectPerception(chat, opts = null) {
 export function findTownPlace(text) {
   const t = String(text || '').trim()
   if (!t) return null
-  const scene = findScene(t)
-  if (scene) {
-    const sp = placesOf(scene)[0] || spotOf(scene, '')
-    return { scene, spot: sp ? sp.id : '', name: (SCENES[scene] || {}).name || scene }
-  }
+  // 12-07 真机：李爷爷说「凉亭！河滨公园这头」，分区名 park 就叫「河滨公园」，
+  // 旧逻辑先匹配分区名，直接返回分区默认点 res-park（街心公园），把更精确的
+  // 「凉亭」吞了——她本来就在街心公园，于是「动身」变成原地不动。
+  // 修法：先看句子里有没有具体地点，有就用它；只有说到分区名、没提任何
+  // 具体地点时才回退到分区默认点。「去凉亭」→凉亭；「去河滨公园」→分区默认点。
   const any = findSpotAnywhere(t)
   if (any) {
     const sp = any.spot
     return { scene: any.scene, spot: sp ? sp.id : '', name: (sp && sp.name) || '' }
+  }
+  const scene = findScene(t)
+  if (scene) {
+    const sp = placesOf(scene)[0] || spotOf(scene, '')
+    return { scene, spot: sp ? sp.id : '', name: (SCENES[scene] || {}).name || scene }
   }
   // 「去食堂吃饭」这种省略了编号的说法：全城只有一个食堂，直接认到二食堂。
   if (/(食堂|打饭|吃饭)/.test(t)) {
@@ -263,6 +270,28 @@ export function selfGoIntent(text, logs = [], chatId = '', now = Date.now()) {
   }
   return place ? { place, text: t } : null
 }
+
+/**
+ * talk_to 里对方那句话算不算「答应来」。
+ * 12-08 真机：主人说「再问问她要不要来家里玩」，模型用 talk_to 传话，
+ * 小满回「肯定来」，但 talk_to 原本只记对话，约定没生成，人也不会过来。
+ * 只认明确邀请 + 明确答应；含糊、转移话题、推掉都不算，免得凭空造一场见面。
+ */
+const INVITE_RE = /(来我家|来家里|到家里|过来玩|过来坐|来玩|约你|邀你|要不要来|方便来|一起(追剧|看|吃|玩|逛|散|打|喝))/
+const ACCEPT_RE = /(肯定来|一定来|当然来|准来|准到|马上来|这就来|我就来|我来|过去一趟|带点.{0,12}(过去|过来)|带.{0,12}(过去|过来)|没问题|好啊|好嘞|好耶|行啊|成啊|好的)/
+
+export function acceptedInvite(said, reply) {
+  const s = String(said || '')
+  const r = String(reply || '')
+  if (!s || !r || !INVITE_RE.test(s)) return false
+  if (declinesReply(r) || /(还得|得|要)(写作业|补课|回家)/.test(r)) return false
+  return ACCEPT_RE.test(r)
+}
+
+// 12-08：NPC 到达位置不再靠猜「上来了/到门口/出电梯」这类到达词——措辞每次都不同，
+// 逐词补正则补不完。改成邀约一答应就排行程（queueNpcTrip），按距离算到达时间，
+// tick 到点落地。判断的是「答应了没」（acceptedInvite），不是「说到哪了」。
+
 const EVENT_COOLDOWN = 100 * 60 * 1000
 const EVENT_DAY_MAX = 3
 
@@ -1228,7 +1257,7 @@ const defModule = {
       if (setting('npcTalk')) {
         tools.push(api.defineTool({
           name: 'talk_to',
-          description: '跟人说话。旁边有人就当面说；不在身边的人（同学、熟邻居）可以打电话或发消息约她，不用等走到她旁边。对方会按自己的性格回你，这里等几秒到十几秒。回的是这个世界里真实发生的事，不是你在想象。',
+          description: '跟人说话、传话、问事。旁边有人就当面说；不在身边的人（同学、熟邻居）可以打电话或发消息聊，不用等走到她旁边。注意：这里只留下一句对话，不会把人约过来；要真约人见面用 meet_up。对方会按自己的性格回你，这里等几秒到十几秒。回的是这个世界里真实发生的事，不是你在想象。',
           properties: {
             who: { type: 'string', description: '对方的名字，比如 ' + NPCS.slice(0, 12).map((n) => n.name).join(' / ') },
             text: { type: 'string', description: '你想说的一句话，口语一点' },
@@ -1320,6 +1349,23 @@ const defModule = {
             // 聊过就熟一点（一天最多涨 3 点，见 bond.js）
             const after = bumpBond(s, npc.id, now, 1)
 
+            // 12-08 重构：明确邀约 + 明确答应 → 给她排一趟行程，走她的移动设定。
+            // 学院→家 10 分钟（距离表算），路上人留原地，到点 tick 落地出现在客厅。
+            // 不再写死 +60 分钟，也不用猜她嘴上说「上来啦/到门口」——位置只由行程决定。
+            let autoTrip = null
+            if (!npc.animal && acceptedInvite(said, reply)) {
+              const got = queueNpcTrip(s, npc, 'home', 'living', now, 'talk')
+              if (got.ok) {
+                autoTrip = got.trip
+                // 不另记 promise：plansAt 会从 at-15 分钟就压过作息，等于提前瞬移，
+                // 把行程的「路上留原地」废掉。答应这件事靠 npcFacts + 世界日志记着。
+              }
+            }
+
+            // 12-08 重构：位置不再由「她嘴上说到了没」决定，改由行程决定。
+            // 旧版靠 arrivedReply 猜「上来了/到门口/出电梯」，她每次换个说法就漏一个，
+            // 打了三版补丁还是追不完。现在邀约一答应就排行程，到点 tick 自己落地。
+
             const line = npc.animal
               ? `${npc.name} ${reply}`
               : remote
@@ -1343,8 +1389,11 @@ const defModule = {
                 ? `【旁支·转述】你给${npc.name}打电话/发消息约了，${npc.name}说：「${brief}」`
                 : `【旁支·转述】${npc.name}刚才说：「${brief}」`
             const tail = '（这是邻居说的话，不是主人说的。主人问起就照这句转述；没听清就老实说再去问问，别替她编。聊完回到主人这边。）'
+            const landed = autoTrip
+              ? `${npc.name}答应了，正从${(SCENES[autoTrip.from] || {}).name || autoTrip.from}走过来，${autoTrip.minutes}分钟，${clockOf(autoTrip.arriveAt)}到。到点会真的出现在客厅，路上人还在原处。`
+              : ''
 
-            return { ok: true, message: body + tail, byModel, bond: after.level }
+            return { ok: true, message: body + landed + tail, byModel, bond: after.level }
           },
         }))
 

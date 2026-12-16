@@ -15,6 +15,7 @@
  */
 
 import { SCENES, spotOf, placesOf, isRoom, activeCity } from './scenes.js'
+import { walkMinutes, walkRoad } from './city.js'
 import { NPCS, placeOf } from './npcs.js'
 import { weatherAt, outdoorHint } from './weather.js'
 import { bondOf } from './bond.js'
@@ -87,6 +88,14 @@ export function defaultState() {
     // [{ at, kind, npcId, npcName, scene, spot, placeName, fill, dish, status }]
     // 答应过的事：到点她自己会去（见 lib/promises.js）
     promises: [],
+    // [{ npcId, scene, spot, at, until }] NPC 到达后的临时驻留。只影响 peopleIn 的
+    // 在场名单，到 until 自然失效。来源两种：NPC 行程到点落地（见 advanceNpcTrips）、
+    // 主人硬塞的即时驻留。跟 promises 分开：promise 是「她去赴约」，方向相反。
+    arrivals: [],
+    // 12-08 重构：NPC 走路复用她的移动设定——按 walkMinutes 算 arriveAt，路上人留原地，
+    // 到点 tick 才会落地成 arrival。触发靠邀约答应（不是猜「上来了/到门口」这类到达词）。
+    // [{ npcId, npcName, from, fromSpot, to, toSpot, departAt, arriveAt, minutes, road, until, madeBy }]
+    trips: [],
     slotKey: '',         // 上一次推进时落在哪个作息段，用来判断「刚跨进自由时间」
     lastTick: 0,
     lastBeat: 0,        // 上次心跳是哪一刻（定时器和 live() 共用，用来保证一分钟只跑一次）
@@ -104,6 +113,8 @@ export function normalize(state) {
   if (!Array.isArray(s.talks)) s.talks = []
   if (!Array.isArray(s.npcFacts)) s.npcFacts = []
   if (!Array.isArray(s.promises)) s.promises = []
+  if (!Array.isArray(s.arrivals)) s.arrivals = []
+  if (!Array.isArray(s.trips)) s.trips = []
   if (!s.bond || typeof s.bond !== 'object') s.bond = {}
   if (!Array.isArray(s.log)) s.log = []
   if (!Array.isArray(s.diary)) s.diary = []
@@ -118,8 +129,8 @@ export function normalize(state) {
   return s
 }
 
-function pushLog(state, text, now = Date.now()) {
-  state.log.unshift({ at: now, text, kind: 'move' })
+function pushLog(state, text, now = Date.now(), kind = 'move') {
+  state.log.unshift({ at: now, text, kind })
   if (state.log.length > 60) state.log.length = 60
 }
 
@@ -148,7 +159,9 @@ function land(state, now) {
  * 2. 没在走 → 按作息
  */
 export function tick(state, now = Date.now(), followRoutine = true) {
-  const changes = []
+  // NPC 行程先推进：到点的落地成 arrival，plansAt 下一行就能读到。
+  // 放在最前面，这样她自己在路上（下面提前 return）时 NPC 也照常到点。
+  const changes = advanceNpcTrips(state, now)
   const date = new Date(now)
   const prev = state.she || {}
 
@@ -162,7 +175,7 @@ export function tick(state, now = Date.now(), followRoutine = true) {
       if (msg) changes.push({ at: now, text: msg + '（路上耽搁了）' })
     }
     state.lastTick = now
-    for (const c of changes) pushLog(state, c.text, c.at)
+    for (const c of changes) pushLog(state, c.text, c.at, c.kind || 'move')
     return changes
   }
 
@@ -202,7 +215,7 @@ export function tick(state, now = Date.now(), followRoutine = true) {
     state.slotKey = slotKey
   }
   state.lastTick = now
-  for (const c of changes) pushLog(state, c.text, c.at)
+  for (const c of changes) pushLog(state, c.text, c.at, c.kind || 'move')
   return changes
 }
 
@@ -305,7 +318,83 @@ function plansAt(state, now) {
     if (prev && Number(prev.at) > at) continue
     map.set(npcId, p)
   }
+  // 12-08 真机：小满在 talk_to 里说「我刚到楼下了」，可人还留在学院。
+  // 已经到了的人不能被未来约定挤掉，也不能输给固定作息——arrival 优先，
+  // 且在窗口内直接盖掉这个人的 promise（人已经在场，不再算「正赶来」）。
+  const arrivals = state && Array.isArray(state.arrivals) ? state.arrivals : []
+  for (const a of arrivals) {
+    if (!a) continue
+    const npcId = String(a.npcId || '')
+    const scene = String(a.scene || '')
+    if (!npcId || !scene || !SCENES[scene]) continue
+    const at = Number(a.at) || 0
+    const until = Number(a.until) || at + 2 * 3600_000
+    if (!at || now < at || now > until) continue
+    map.set(npcId, { npcId, scene, spot: String(a.spot || ''), at, until, arrived: true })
+  }
   return map
+}
+
+/**
+ * 给 NPC 排一趟行程——跟她出门走同一套：距离表算时间，路上人留原地，到点才落地。
+ *
+ * from 取 NPC 此刻的作息地点（placeOf），to 是邀约要去的地方。minutes 走 walkMinutes，
+ * 查不到按 10 分钟。arriveAt 之前 plansAt 不认这趟，人还在原地；到点由 advanceNpcTrips
+ * 转成 arrival，才出现在目的地。这样位置只由行程决定，不用猜她嘴上说「上来啦」。
+ */
+export function queueNpcTrip(state, npc, toScene, toSpot, now = Date.now(), madeBy = 'invite') {
+  if (!npc || !SCENES[toScene]) return { ok: false, reason: '没有这个地方：' + toScene }
+  const wet = Boolean(weatherAt(now).wet)
+  const from = placeOf(npc, new Date(now), wet) || { scene: 'home', spot: '' }
+  const fromScene = SCENES[from.scene] ? from.scene : 'home'
+  const fromSpot = from.spot || ''
+  const city = activeCity()
+  const minutes = walkMinutes(city, fromScene, toScene)
+  const arriveAt = now + minutes * 60_000
+  if (!Array.isArray(state.trips)) state.trips = []
+  // 同一个人的旧行程先撤掉，免得反复答应堆一堆
+  state.trips = state.trips.filter((t) => t && t.npcId !== npc.id)
+  const trip = {
+    npcId: npc.id, npcName: npc.name,
+    from: fromScene, fromSpot, to: toScene, toSpot: toSpot || '',
+    departAt: now, arriveAt, minutes,
+    road: walkRoad(city, fromScene, toScene),
+    until: arriveAt + 2 * 3600_000,
+    madeBy,
+  }
+  state.trips.unshift(trip)
+  if (state.trips.length > 12) state.trips.length = 12
+  pushLog(state, `${npc.name}从${(SCENES[fromScene] || {}).name || fromScene}出发去${(SCENES[toScene] || {}).name || toScene}，${minutes}分钟`, now)
+  return { ok: true, trip }
+}
+
+/**
+ * 到点把行程落地成 arrival（沿用旧字段，plansAt 已经会读）。
+ * 路上这段时间 NPC 留在原地作息里——跟她 trip 未落地时人还在出发地一个道理。
+ */
+export function advanceNpcTrips(state, now = Date.now()) {
+  if (!state || !Array.isArray(state.trips) || !state.trips.length) return []
+  const landed = []
+  const keep = []
+  for (const t of state.trips) {
+    if (!t) continue
+    if (now > Number(t.until || 0)) continue // 过期，丢掉
+    if (now >= Number(t.arriveAt || 0) && t.status !== 'landed') {
+      if (!Array.isArray(state.arrivals)) state.arrivals = []
+      state.arrivals = state.arrivals.filter((a) => a && a.npcId !== t.npcId)
+      state.arrivals.unshift({
+        npcId: t.npcId, npcName: t.npcName,
+        scene: t.to, spot: t.toSpot, at: t.arriveAt, until: t.until,
+        madeBy: t.madeBy || 'trip',
+      })
+      if (state.arrivals.length > 12) state.arrivals.length = 12
+      t.status = 'landed'
+      landed.push({ at: now, text: `${t.npcName}到了 ${(SCENES[t.to] || {}).name || t.to}`, kind: 'arrival' })
+    }
+    keep.push(t)
+  }
+  state.trips = keep
+  return landed
 }
 
 /** 某个场景在此刻有谁。传 state 时，进行中的约定会覆盖固定作息。 */

@@ -10,7 +10,7 @@
 import { SCENES, spotOf } from '../lib/scenes.js'
 import { NPCS, npcById } from '../lib/npcs.js'
 import { buildSystem, cleanReply } from '../lib/talk.js'
-import { defaultState, tick, snapshot, lookAround, peopleIn, routineAt, describeTime, normalize, travel, tripInfo, rememberNpcFact, npcFactsLine, lifeLine } from '../lib/world.js'
+import { defaultState, tick, snapshot, lookAround, peopleIn, routineAt, describeTime, normalize, travel, tripInfo, rememberNpcFact, npcFactsLine, lifeLine, queueNpcTrip, advanceNpcTrips } from '../lib/world.js'
 import { loadCity, walkMinutes, homeLabel, isOpen } from '../lib/city.js'
 import { build as buildCrowd, attach as attachCrowd, stats as crowdStats, planSpots } from '../lib/population.js'
 import { applyCity, findSpotAnywhere, placesOf } from '../lib/scenes.js'
@@ -32,7 +32,7 @@ import {
   autoCare, grantAllowance, grantMoney, START_MONEY, ALLOWANCE, MAX_GRANT, canEat,
 } from '../lib/life.js'
 import { dayKey } from '../lib/util.js'
-import { shouldInjectPerception, isWorldChatAllowed, parseChatWhitelist, townWorldRules, ownerGoIntent, selfGoIntent } from '../index.js'
+import { shouldInjectPerception, isWorldChatAllowed, parseChatWhitelist, townWorldRules, ownerGoIntent, selfGoIntent, findTownPlace, acceptedInvite } from '../index.js'
 import { parseModelChoice, formatModelChoice, stillAvailable, isTownSystemChat, makeResolver } from '../lib/model.js'
 
 let fail = 0
@@ -1556,6 +1556,26 @@ console.log('\n她自己说要走就动身')
   ok(j === null, '带「出门」的过去时不会误触发')
 }
 
+// ------------------------------------------------------------------ 地点优先级：具体地点压过分分区名
+// 12-07 15:25 真机：她说「我马上过去」，上文李爷爷转述「凉亭！河滨公园这头，
+// 不在街心公园那边儿」。分区 park 名字就叫「河滨公园」，旧逻辑先匹配分区名，
+// 返回分区默认点 res-park（街心公园），把更精确的「凉亭」吞了——她本来就在
+// 街心公园，动身变成原地不动。修法：先找具体 spot，找不到才回退分区默认点。
+console.log('\n地点优先级：具体地点优先于分区名')
+{
+  const p = (s) => findTownPlace(s)
+  ok(p('凉亭').spot === 'pavilion', '「凉亭」认到凉亭')
+  ok(p('公园凉亭').spot === 'pavilion', '「公园凉亭」认到凉亭，不被「公园」吞')
+  ok(p('河滨公园这头的凉亭').spot === 'pavilion', '真机原句认到凉亭')
+  ok(p('去公园凉亭找李爷爷').spot === 'pavilion', '带分区名的整句也认到凉亭')
+  ok(p('学院图书馆').spot === 'library', '「学院图书馆」认到图书馆，不被「学院」吞')
+  ok(p('去教室').spot === 'classroom', '「去教室」认到教室')
+  // 只说分区名、没提任何具体地点时，仍回退到分区默认点，别误伤
+  ok(p('河滨公园').spot === 'res-park', '只说「河滨公园」仍回退分区默认点')
+  ok(p('去公园散步').spot === 'res-park', '只说「去公园散步」回退分区默认点')
+  ok(p('街心公园').spot === 'res-park', '「街心公园」认到默认点')
+}
+
 // ------------------------------------------------------------------ 她自己拿主意
 // 12-07 14:18：敲门/消息/小事卡不再等主人点，由她按性格自己选一个。
 console.log('\n她自己拿主意')
@@ -1621,6 +1641,56 @@ console.log('\n模型选择')
   ok(fallback() === null, '选的模型下架了回落全局')
   const none = makeResolver(mkApi(''), avail)
   ok(none() === null, '没选就是全局')
+}
+
+console.log('\n口头邀约落地（0.10.33）')
+{
+  ok(acceptedInvite('小满！下午来我家追剧不？我爸也让我约你来', '好耶，你爸都点名了那我肯定来|||你们看啥，我去小卖部带点喝的过去～') === true, '明确邀请 + 肯定来 → 算答应')
+  ok(acceptedInvite('下午来我家追剧不？', '下课去小卖部吗？我请你喝酸奶。') === false, '转移话题不算答应')
+  ok(acceptedInvite('下午来我家追剧不？', '好啊，不过我得写作业') === false, '带条件推掉不算答应')
+  ok(acceptedInvite('今天天气不错', '好耶，我肯定来') === false, '没邀请就不算')
+  ok(acceptedInvite('来我家玩吗', '再说吧') === false, '含糊推掉不算答应')
+  ok(acceptedInvite('来家里坐坐？', '行啊，我准点到') === true, '准话也算答应')
+}
+
+console.log('\nNPC 行程按距离走（0.10.37）')
+{
+  const xiaoman = NPCS.find((n) => n.id === 'xiaoman')
+  const now = new Date('2026-12-08T14:53:00+08:00').getTime() // 小满此时按作息在学院
+  const atHome = (x) => x.npc.id === 'xiaoman'
+  const st = defaultState()
+
+  // 出发：从她当前作息地点（学院）到家，按距离表算时间
+  const got = queueNpcTrip(st, xiaoman, 'home', 'living', now, 'talk')
+  ok(got.ok === true, '答应后排出行程')
+  ok(got.trip.from === 'school', '出发地取当前作息（学院）')
+  ok(got.trip.minutes === 10, '步行分钟数走距离表（学院→家 10 分钟）')
+  ok(got.trip.arriveAt === now + 10 * 60000, '到达时间 = 出发 + 步行时间')
+
+  // 路上：还没到点，人还在学院，家里没有她
+  ok(peopleIn('home', now + 9 * 60000, st).filter(atHome).length === 0, '路上小满留原地，不在家')
+  ok(advanceNpcTrips(st, now + 9 * 60000).length === 0, '没到点不落地')
+
+  // 到点：tick 落地成 arrival，她真的出现在客厅
+  const landed = advanceNpcTrips(st, now + 10 * 60000)
+  ok(landed.length === 1, '到点落地一次')
+  ok(peopleIn('home', now + 10 * 60000, st).filter(atHome).length === 1, '到点后小满真的在家')
+  ok(peopleIn('home', now + 10 * 60000, st).find(atHome).spotId === 'living', '落在客厅')
+  ok(advanceNpcTrips(st, now + 11 * 60000).length === 0, '不重复落地')
+
+  // 过期：两小时后按作息离开
+  ok(peopleIn('home', now + 10 * 60000 + 2 * 3600000 + 1000, st).filter(atHome).length === 0, '驻留过期后小满离开')
+
+  // 反复答应：同一个人的旧行程被撤掉，不会堆一堆
+  queueNpcTrip(st, xiaoman, 'park', 'lawn', now + 20 * 60000)
+  queueNpcTrip(st, xiaoman, 'home', 'living', now + 21 * 60000)
+  ok(st.trips.filter((t) => t.npcId === 'xiaoman').length === 1, '同一人只留一条行程')
+
+  // 真机路径：live() 调的是 tick()，不是直接调 advanceNpcTrips——确认 tick 也会落地
+  const st2 = defaultState()
+  queueNpcTrip(st2, xiaoman, 'home', 'living', now)
+  tick(st2, now + 10 * 60000)
+  ok(peopleIn('home', now + 10 * 60000, st2).filter(atHome).length === 1, 'tick 推进后小满在家（真机路径）')
 }
 
 console.log(fail === 0 ? '\n全部通过' : `\n失败 ${fail} 项`)
