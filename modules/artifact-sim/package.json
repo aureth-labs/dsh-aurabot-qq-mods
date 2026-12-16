@@ -1,0 +1,14 @@
+{
+  "name": "aurabot-artifact-sim",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AuraBot 模块：圣遗物模拟器",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}
