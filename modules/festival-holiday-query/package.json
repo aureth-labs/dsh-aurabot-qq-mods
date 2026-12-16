@@ -1,0 +1,19 @@
+{
+  "name": "aurabot-festival-holiday-query",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Aurabot QQ 机器人节日与纪念日查询模块，农历节日与公历纪念日分开维护、分开展示。",
+  "license": "MIT",
+  "author": "Aurora (wansanmu)",
+  "scripts": {
+    "build": "node scripts/assemble.mjs",
+    "check": "node --check index.js && node --check scripts/assemble.mjs && node --check lib/lunar-data.js && node --check lib/solar-data.js && node -e \"import('./index.js').then(m => { const mod = m.default; if (!mod || mod.id !== 'festival-holiday-query') process.exit(1); })\" && node lib/festival-test.mjs"
+  },
+  "dependencies": {
+    "lunar-javascript": "1.7.9"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
