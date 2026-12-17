@@ -402,3 +402,23 @@ test('a confirmed QQ risk-control rejection falls back to candidate links for do
   assert.equal(sends, 4)
   assert.equal(downloads, 5)
 })
+
+test('group delivery verifies the assigned account and stops if routing changes', async () => {
+  const { confirmGroupImages, senderForChat } = await import('../lib/qq-delivery.mjs')
+  const images = [{ type: 'image', data: { file: 'base64://YWJj' } }]
+  let assigned = '44'
+  const api = {
+    config: () => ({ botQQ: '33' }),
+    core: { hub: { botQQForChat: id => id === 'group:20' ? assigned : '33' } },
+    onebot: async () => ['33', '44'].map(user_id => ({
+      user_id, message_id: user_id, group_id: 20, time: 100, message: images,
+    })),
+  }
+  const sender = senderForChat(api, 'group:20')
+  const verify = () => confirmGroupImages(api, 'group:20', images, 100000, undefined, sender)
+  assert.deepEqual(await verify(), { message_id: '44' })
+  assigned = '33'
+  assert.equal(await verify(), null)
+  delete api.core.hub.botQQForChat
+  assert.equal(senderForChat(api, 'group:20'), '33')
+})

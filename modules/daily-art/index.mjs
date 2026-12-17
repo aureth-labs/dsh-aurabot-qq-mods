@@ -1,6 +1,6 @@
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { downloadKonachanImage, konachanCredentials, PermanentImageError, ratingSelection, selectKonachan } from './lib/konachan.mjs'
-import { confirmGroupImages, definitelyFailed, isSendTimeout } from './lib/qq-delivery.mjs'
+import { senderForChat, confirmGroupImages, definitelyFailed, isSendTimeout } from './lib/qq-delivery.mjs'
 import { defaultImageCacheDir } from './lib/image-cache.mjs'
 import { imageKeys, openImageDelivery } from './lib/image-delivery.mjs'
 import { registerSearch } from './lib/search.mjs'
@@ -153,6 +153,7 @@ export function startDailyArt(api, { now = Date.now, select = selectKonachan, do
       if (!segments.length) continue
 
       let status = 'pending'
+      const senderQQ = senderForChat(api, chatId)
       const startedAt = Date.now()
       let cancelled = false
       try {
@@ -170,7 +171,7 @@ export function startDailyArt(api, { now = Date.now, select = selectKonachan, do
         else if (claim) status = 'uncertain'
       } catch (error) {
         const timedOut = isSendTimeout(error)
-        const receipt = timedOut ? await confirmGroupImages(api, chatId, segments, startedAt, shutdown.signal) : null
+        const receipt = timedOut ? await confirmGroupImages(api, chatId, segments, startedAt, shutdown.signal, senderQQ) : null
         if (receipt) status = 'sent'
         else {
           if (definitelyFailed(error)) claim?.release()
@@ -317,7 +318,7 @@ export function migrateYandereSettings(cfg) {
 export default {
   id: 'daily-art',
   name: '每日推图 · 逛图站',
-  version: '3.2.0',
+  version: '3.2.1',
   api: 1,
   panel: 'panel.js',
   description: '在同一页管理 Konachan 和 Yande.re 定时推图及 QQ 按需找图。',

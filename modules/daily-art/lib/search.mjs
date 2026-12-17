@@ -1,7 +1,7 @@
 import { downloadKonachanImage, konachanCredentials, lookupKonachanTags, ratingSelection, searchKonachan } from './konachan.mjs'
 import { booruSources, konachanProxy } from './transport.mjs'
 import { allowsSearch, isOwner } from './permissions.mjs'
-import { confirmGroupImages, definitelyFailed, isRiskControlRejection, isSendTimeout } from './qq-delivery.mjs'
+import { senderForChat, confirmGroupImages, definitelyFailed, isRiskControlRejection, isSendTimeout } from './qq-delivery.mjs'
 import { imageKeys } from './image-delivery.mjs'
 
 const ttl = 600_000
@@ -113,6 +113,7 @@ export function registerSearch(api, { search: image_search = searchKonachan, loo
     if (!outgoing.length) return duplicate()
     const segments = outgoing.map(image => image.segment)
     const selected = outgoing.map(image => image.post)
+    const senderQQ = senderForChat(api, msg.chatId)
     const startedAt = Date.now()
     let cancelled = false
     let receipt
@@ -131,7 +132,7 @@ export function registerSearch(api, { search: image_search = searchKonachan, loo
       }
       if (msg.kind !== 'group' || !isSendTimeout(error)) throw error
       if (!current()) return
-      receipt = await confirmGroupImages(api, msg.chatId, segments, startedAt, options.signal)
+      receipt = await confirmGroupImages(api, msg.chatId, segments, startedAt, options.signal, senderQQ)
       if (!current()) return
       if (!receipt) return reply(msg, 'QQ 发送回执超时，群历史里暂未确认收到这批图片。请先查看群消息，再决定是否重发。', ratings)
       api.log.info?.('QQ 发送回执超时，群历史已确认收到图片。')
