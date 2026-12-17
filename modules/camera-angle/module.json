@@ -1,0 +1,25 @@
+{
+  "id": "camera-angle",
+  "name": "机位与视角",
+  "version": "0.1.0",
+  "description": "把「要侧面机位」这类说法拆成可测量的角度、距离、朝向和画面位置，附矛盾检查与负面词；可选直接出图。",
+  "category": "creative",
+  "tags": [
+    "机位",
+    "视角",
+    "构图",
+    "生图",
+    "提示词"
+  ],
+  "platforms": [
+    "qq"
+  ],
+  "author": "Lcusar",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": [
+    "plugin-config"
+  ]
+}
