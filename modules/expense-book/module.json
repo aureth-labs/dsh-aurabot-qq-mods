@@ -1,0 +1,25 @@
+{
+  "id": "expense-book",
+  "name": "记账本",
+  "version": "1.0.0",
+  "description": "口述开销直接写进记账流水，能算余额、按月汇总、导出 CSV。",
+  "category": "tool",
+  "tags": [
+    "记账",
+    "流水",
+    "余额",
+    "开销"
+  ],
+  "platforms": [
+    "qq"
+  ],
+  "author": "大肥鱼",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": [
+    "filesystem",
+    "plugin-config"
+  ]
+}
