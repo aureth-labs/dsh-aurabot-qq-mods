@@ -10,6 +10,7 @@ import { askModel, canSeeImages } from './_llm.js'
 import { findFfmpeg, findSharp } from './_img.js'
 import { assertPublicUrl } from './_net.js'
 import { frameTargets, pickTiles } from './storyboard.js'
+import { nativeVideoDigest } from './native-vision.js'
 
 // ffmpeg 的查找已经抽到 core/img.js（生图那边也要用），这里保留导出，老的引用不受影响
 export { findFfmpeg }
@@ -130,12 +131,36 @@ export function windowAt(windows, sec) {
  * 返回 { text, frames }：text 是画面描述（不可用时为空串），frames 是 [{sec, buf}] 抽到的帧
  * （调用方可以存下来当截图用；关掉看画面时两个都为空）。
  */
-export async function lookWithVision({ dsh, api, info, getConfig, log, deps = {} }) {
+export async function lookWithVision({ dsh, api, info, getConfig, log, useVideoUnderstand, deps = {} }) {
   const empty = { text: '', frames: [] }
   const full = getConfig()
   const c = (full && full.bili) || {}
   if (!c.vision || !dsh || !api) return empty
   if (!info || !info.cid) return empty
+  let playback
+  const playurl = typeof api.playurl === 'function' ? async () => {
+    playback ??= await api.playurl({ bvid: info.bvid, aid: info.aid, cid: info.cid })
+    return playback
+  } : null
+  if (playurl && useVideoUnderstand) {
+    try {
+      const vu = useVideoUnderstand()
+      const ffmpeg = (deps.findFfmpeg || findFfmpeg)(c.ffmpegPath)
+      if (ffmpeg && typeof vu?.understand === 'function' && await vu.canWatchNative?.(info.duration)) {
+        const streams = await playurl()
+        // 分段 durl 的第一段不够代表整片。
+        const url = pickVideoStream(streams?.video)?.baseUrl || (streams?.durl?.length === 1 ? streams.durl[0]?.url : '')
+        if (url) {
+          await (deps.assertPublicUrl || assertPublicUrl)(url)
+          const text = await (deps.nativeVideoDigest || nativeVideoDigest)({ videoUnderstand: vu, url, ffmpeg, log })
+          if (text) return { text, frames: [] }
+        }
+      }
+    } catch (error) {
+      log?.debug?.('原生视频路线没走通：', error.message)
+    }
+  }
+  let frames = []
   try {
     if (await (deps.canSeeImages || canSeeImages)(dsh, full) === false) {
       log?.debug('看画面跳过：当前模型不支持图片')
@@ -143,16 +168,18 @@ export async function lookWithVision({ dsh, api, info, getConfig, log, deps = {}
     }
     // ① 先试故事板：B 站自己把每 N 秒抽一帧拼成一张图，裁一块就行 —— 比 ffmpeg 轻，
     //    也是「没装 ffmpeg」时唯一能看画面的路。
-    const sb = await lookViaStoryboard({ api, info, c, log, deps })
-    if (sb.frames.length) {
-      const text = await (deps.describeFrames || describeFrames)(dsh, { info, frames: sb.frames.map((f) => f.buf), cfg: full })
-      return { text: String(text || '').trim(), frames: sb.frames }
+    const storyboard = await lookViaStoryboard({ api, info, c, log, deps })
+    frames = storyboard.frames
+    if (frames.length) {
+      const text = await (deps.describeFrames || describeFrames)(dsh, { info, frames: frames.map((f) => f.buf), cfg: full })
+      return { text: String(text || '').trim(), frames }
     }
   } catch (error) {
     log?.debug('故事板看画面失败：', error.message)
+    if (frames.length) return { text: '', frames }
   }
   // ② 退回 ffmpeg
-  return lookViaFfmpeg({ dsh, api, info, getConfig, log, deps, full, c })
+  return lookViaFfmpeg({ dsh, playurl, info, log, deps, full, c })
 }
 
 /** 故事板裁图：不需要 ffmpeg，只要有 sharp。 */
@@ -193,9 +220,9 @@ async function lookViaStoryboard({ api, info, c, log, deps }) {
 }
 
 /** ffmpeg 抽帧：故事板拿不到时的兜底。 */
-async function lookViaFfmpeg({ dsh, api, info, getConfig, log, deps, full, c }) {
+async function lookViaFfmpeg({ dsh, playurl, info, log, deps, full, c }) {
   const empty = { text: '', frames: [] }
-  if (typeof api.playurl !== 'function') return empty
+  if (!playurl) return empty
   const ffmpeg = (deps.findFfmpeg || findFfmpeg)(c.ffmpegPath)
   if (!ffmpeg) {
     log?.debug('看画面跳过：没找到 ffmpeg')
@@ -204,7 +231,7 @@ async function lookViaFfmpeg({ dsh, api, info, getConfig, log, deps, full, c }) 
   const assertUrl = deps.assertPublicUrl || assertPublicUrl
   const frames = []
   try {
-    const pu = await api.playurl({ bvid: info.bvid, aid: info.aid, cid: info.cid })
+    const pu = await playurl()
     // 优先 DASH；很多账号 / 视频只回 durl（渐进式 MP4），这时按段落定位照样能抽帧。
     const stream = pickVideoStream(pu && pu.video)
     const windows = stream ? [] : progressiveWindows(pu && pu.durl)
@@ -238,7 +265,8 @@ async function lookViaFfmpeg({ dsh, api, info, getConfig, log, deps, full, c }) 
       log?.debug('看画面跳过：一帧都没抽出来')
       return empty
     }
-    const text = await (deps.describeFrames || describeFrames)(dsh, { info, frames: frames.map((f) => f.buf), cfg: full })
+    const vmodel = typeof videoModelOf === 'function' ? videoModelOf(full) : null
+    const text = await (deps.describeFrames || describeFrames)(dsh, { info, frames: frames.map((f) => f.buf), cfg: full, ...(vmodel ? { model: vmodel } : {}) })
     return { text: String(text || '').trim(), frames }
   } catch (error) {
     log?.debug('看画面失败，退回文字：', error.message)

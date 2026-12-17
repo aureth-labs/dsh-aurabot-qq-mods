@@ -182,8 +182,12 @@ export function createSite({ browser, log }) {
     return (j.aweme_list || []).map(normalizeAweme).filter(Boolean)
   }
 
+  async function playbackDetail(id) {
+    return (await api('/aweme/v1/web/aweme/detail/', { aweme_id: id })).aweme_detail
+  }
+
   async function detail(id) {
-    const v = normalizeAweme((await api('/aweme/v1/web/aweme/detail/', { aweme_id: id })).aweme_detail)
+    const v = normalizeAweme(await playbackDetail(id))
     if (!v) throw new Error('这个视频打不开（删了、私密或者是直播）')
     return v
   }
@@ -229,11 +233,90 @@ export function createSite({ browser, log }) {
     if (!(await b.waitFor(scope(id), 12000))) throw new Error('视频没打开（可能删了或者是私密的）')
   }
 
-  /** 看一个视频 ms 毫秒（静音播放）。 */
-  async function watch(id, ms) {
+  /** 截图优先裁到播放器。图集没有 video 元素时用对应作品的区域。 */
+  async function videoBox(id) {
+    return b.evaluate(`(() => {
+      const root = ${id ? `document.querySelector(${JSON.stringify(scope(id))})` : 'document'};
+      if (!root) return null;
+      const players = Array.from(root.querySelectorAll('video'));
+      const candidates = players.length || root === document
+        ? players.filter((player) => root === document || player.readyState >= 2)
+        : [root];
+      const boxes = candidates
+        .map((player) => player.getBoundingClientRect())
+        .filter((box) => box.width >= 120 && box.height >= 120);
+      const r = boxes.sort((a, b) => b.width * b.height - a.width * a.height)[0];
+      if (!r) return null;
+      return { x: Math.max(0, r.x), y: Math.max(0, r.y), width: r.width, height: r.height }
+    })()`).catch(() => null)
+  }
+
+  /** 观看时只截对应作品。面板试拍未指定作品，可截当前页。 */
+  async function frameShot(name = 'frame', id) {
+    const box = await videoBox(id)
+    if (id && !box) return null
+    const raw = await b.screenshot(box || undefined).catch(() => '')
+    const data = String(raw || '').replace(/^data:image\/png;base64,/, '')
+    if (!data) return null
+    return { data, mediaType: 'image/png', name, kb: Math.round((data.length * 3) / 4 / 1024) }
+  }
+
+  /** 在「现在」这一页拍 count 张（面板「试拍」用）：不发给模型、不记成一轮。 */
+  async function shotsNow(count = 1, { gapMs = 700 } = {}) {
+    const n = Math.max(1, Math.min(8, Number(count) || 1))
+    const out = []
+    for (let i = 0; i < n; i++) {
+      if (i) await sleep(gapMs)
+      const f = await frameShot(`try-${i + 1}`)
+      if (f) out.push(f)
+    }
+    return out
+  }
+
+  /**
+   * 看一个视频 ms 毫秒（静音播放）。shots > 0 时边播边截几张画面并返回：
+   * 停留短就少截几张（约每 1.5 秒一张的密度），凑不够不硬凑。
+   */
+  async function watch(id, ms, { shots = 0, name = 'frame' } = {}) {
     await openVideo(id)
     await b.evaluate(`document.querySelectorAll(${JSON.stringify(scope(id) + ' video')}).forEach((v) => { v.muted = true; v.play && v.play().catch(() => {}) })`).catch(() => {})
-    await sleep(ms)
+    const want = Math.max(0, Math.min(8, Number(shots) || 0))
+    const n = Math.min(want, want ? Math.max(1, Math.floor(ms / 1500)) : 0)
+    if (!n) { await sleep(ms); return [] }
+    const step = Math.floor(ms / (n + 1))
+    const frames = []
+    for (let i = 0; i < n; i++) {
+      await sleep(Math.max(600, step))
+      const f = await frameShot(`${name}-${i + 1}`, id)
+      if (f) frames.push(f)
+    }
+    await sleep(Math.max(0, ms - step * n)) // 剩下的停够时长
+    return frames
+  }
+
+  /** 共享浏览器的后台标签可能已有直链，但 video 还没有可见的尺寸。 */
+  async function videoSrc(id) {
+    await openVideo(id)
+    const expression = `document.querySelector(${JSON.stringify(scope(id) + ' video')})?.currentSrc || ''`
+    const deadline = Date.now() + 5000
+    let src = ''
+    while (Date.now() < deadline) {
+      src = await b.evaluate(expression, Math.max(1, deadline - Date.now())).catch(() => '')
+      if (src) break
+      await sleep(150)
+    }
+    if (/^https?:\/\//.test(src)) return src
+    if (!/^blob:/.test(src)) return ''
+
+    // MSE 播放器给的是浏览器内的 blob 地址，改用同一作品详情返回的 CDN 播放地址。
+    const item = await playbackDetail(id).catch(() => null)
+    if (String(item?.aweme_id) !== String(id)) return ''
+    for (const address of [item.video?.play_addr_h264, item.video?.play_addr]) {
+      if (!Array.isArray(address?.url_list)) continue
+      const cdn = address.url_list.find((url) => typeof url === 'string' && /^https:\/\/(?:[a-z\d-]+\.)+douyinvod\.com\//i.test(url))
+      if (cdn) return cdn
+    }
+    return ''
   }
 
   /** 点赞：已经赞过就不点（再点会变成取消）；点完等接口确认。 */
@@ -674,5 +757,5 @@ export function createSite({ browser, log }) {
     return { ok: true, loggedIn: false, shot: await loginShot() }
   }
 
-  return { ensure, self, user, profileOf, findByDouyinId, feed, detail, comments, replies, verify, watch, like, comment, share, dms, dm, sendDm, screenshot: () => b.screenshot().catch(() => ''), loginStart, loginPoll, show: (v) => b.show(v), connected: () => b.connected() }
+  return { ensure, self, user, profileOf, findByDouyinId, feed, detail, comments, replies, verify, watch, videoSrc, like, comment, share, dms, dm, sendDm, screenshot: () => b.screenshot().catch(() => ''), frameShot, shotsNow, loginStart, loginPoll, show: (v) => b.show(v), connected: () => b.connected() }
 }
