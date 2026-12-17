@@ -1,0 +1,14 @@
+{
+  "id": "qzone",
+  "name": "QQ 空间",
+  "version": "1.0.0",
+  "description": "发说说、删说说、看好友说说、看动态、给说说点赞",
+  "category": "social",
+  "tags": ["qq空间", "说说", "点赞"],
+  "author": "dsh",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["network"]
+}
