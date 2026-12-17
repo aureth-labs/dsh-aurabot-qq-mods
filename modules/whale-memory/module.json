@@ -1,0 +1,15 @@
+{
+  "id": "whale-memory",
+  "name": "澜的独立记忆模型",
+  "version": "1.0.0",
+  "description": "把独立运行的澜记忆模型接成 Aurabot 的可替换跨会话记忆层：默认 feel 只补感受，可切 shadow 镜像 / supplement / primary 召回注入；不替换核心 memory",
+  "category": "tool",
+  "panel": "panel.js",
+  "tags": ["记忆", "长期记忆", "跨会话", "独立记忆模型", "澜"],
+  "author": "艾莉希雅",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["network", "filesystem", "process", "plugin-internals"]
+}
