@@ -1,0 +1,14 @@
+{
+  "id": "voice-model-runtime",
+  "name": "音色模型显存管家",
+  "version": "1.0.0",
+  "description": "看得见显存还剩多少，按档位加载或卸载本机音色模型，装不下就先劝退",
+  "category": "manage",
+  "tags": ["语音", "显存", "模型管理"],
+  "author": "蓝小雪",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["process", "filesystem"]
+}
