@@ -1,0 +1,10 @@
+{
+  "name": "aurabot-mod-forward-reader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "转发看得懂：把 [合并转发] 展开成聊天记录",
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  }
+}
