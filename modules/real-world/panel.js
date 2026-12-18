@@ -1,10 +1,12 @@
-// 小世界面板：状态页 + 时间表开关 + 地区（配置与地点卡片同一张卡，单列可滚动）
+// 她的世界面板：状态页 + 时间表开关 + 地区（配置与地点卡片同一张卡，单列可滚动）
 const { useState, useEffect, useRef } = React
 const { Card, Btn, Switch, Row, Select, Empty } = ui
 
 const TAGS = [
-  { key: '打工', emoji: '💰' },
-  { key: '情色', emoji: '❤️' },
+  { key: '打工', emoji: '💰', label: '打工', note: '可以打工挣钱的地方' },
+  { key: '情色', emoji: '❤️', label: '情色', note: '可以暧昧、有特殊服务的地方' },
+  { key: 'explore', emoji: '🧭', label: '探索', note: '她自己探索时发现的地方' },
+  { key: 'safe', emoji: '🏠', label: '安全', note: '在这儿睡觉不会出意外' },
 ]
 
 const DEFAULTS = {
@@ -23,6 +25,52 @@ const DEFAULTS = {
   reportMinGapMinutes: 120,
   reflectEnabled: true,
   reflectTime: '23:30',
+  farewellByModel: false,  // 道别用模型现写（默认关：发固定文案）
+  sleepByPromptBlock: false, // 开关：false=用自带睡眠；true=不读自带睡眠，改看回话/工具调用
+  exploreEnabled: false,    // 允许她自己出去探索、把新地方写进地图
+  exploreMinutes: 30,       // 区域内探索要走多久
+  energyEnabled: true,
+  energyDrainPerHour: 4,
+  energyDrainWalkPerHour: 12,
+  energyDrainRidePerHour: 2,
+  energyDrainWorkPerHour: 20,
+  energySleepyBelow: 20,
+  energyUrgentBelow: 10,
+  sleepEnabled: true,
+  sleepyFromTime: '23:00',
+  autoSleepFromTime: '00:00',
+  napStartTime: '13:00',
+  napEndTime: '15:00',
+  napSilenceMinutes: 30,
+  nightSilenceMinutes: 10,
+  napHours: 2,
+  forceSleepHours: 1,
+  wakeTime: '08:00',
+  wakeJitterMinutes: 20,
+  sleepEnergyRestore: 18,
+  wakeByChatEnabled: true,
+  wakeByChatAfter: 3,
+  wakeByChatChance: 25,
+  wakingMinutes: 10,
+  sleepPrepMinMinutes: 5,
+  sleepPrepMaxMinutes: 10,
+  prepOnGoodnight: true,
+  dreamEnabled: true,
+  dreamStartAfterMinutes: 60,
+  dreamCooldownMinutes: 120,
+  dreamMaxPerSleep: 2,
+  dreamKeywordCount: 5,
+  dreamTags: '旧房子,走不完的路,熟人,水,飞,找东西,错过,小时候,雨,光',
+  dreamUsePurge: true,
+  dreamMaxTokens: 900,
+  dreamReadSensation: true,
+  dreamTrailChance: 20,
+  dangerEnabled: true,
+  dangerChance: 50,
+  exploreMaxPlaces: 2,      // 每个地区她探出来的地点上限（-1 = 不限，每天一次）
+  exploreMaxRegions: 1,     // 她探出来的地区上限（-1 = 不限，每天一次）
+  eventEnabled: true,      // 随机事件池
+  eventCooldownHours: 2,   // 同一地点两次事件的冷却（小时）
 }
 
 return function RealWorldPanel({ settings, draftSettings, setSettings, save, toast }) {
@@ -49,6 +97,7 @@ return function RealWorldPanel({ settings, draftSettings, setSettings, save, toa
   const [draftIsNew, setDraftIsNew] = useState(false) // true=新增的点（要单独画），false=改动已有地点
   const [movingIdx, setMovingIdx] = useState(-1)       // >=0 表示正在挪这个地点（可取消）
   const [confirmDelPlace, setConfirmDelPlace] = useState(-1)
+  const [pools, setPools] = useState([])     // 随机事件池（后端 /events）
   const [zoom, setZoom] = useState(1)        // 地图缩放（1~3，滑块在地图右下角）
   const [view, setView] = useState({ x: 0.5, y: 0.5 })   // 视点中心（0~1 地图坐标），缩放后可拖拽
   const dragRef = useRef(null)               // 拖拽中的起点与原始视点
@@ -88,9 +137,41 @@ return function RealWorldPanel({ settings, draftSettings, setSettings, save, toa
   useEffect(() => {
     loadMaps()
     loadLive()
+    loadEvents()
     const timer = setInterval(loadLive, 30_000)
     return () => clearInterval(timer)
   }, [])
+
+  const loadEvents = async () => {
+    try {
+      const r = await call('/events')
+      if (r && r.ok !== false) setPools(r.pools || [])
+    } catch (e) { /* 老版本没有就跳过 */ }
+  }
+  const savePools = async () => {
+    const r = await call('/events', { pools }).catch((e) => ({ ok: false, message: String(e?.message || e) }))
+    if (r && r.ok === false) { toast && toast(r.message || '保存失败'); return }
+    setPools((r && r.pools) || pools)
+    toast && toast('事件池已保存', 'ok')
+  }
+  const patchPool = (idx, patch) => setPools((prev) => prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)))
+  // 事件在面板里编辑成「名字 >> 经过 >> 倾向」，后面两段可省
+  const evToLine = (e) => {
+    if (typeof e === 'string') return e
+    const parts = [e?.name || '']
+    if (e?.structure) parts.push(e.structure)
+    if (e?.tendency) parts.push(e.tendency)
+    return parts.join(' >> ')
+  }
+  const lineToEv = (line) => {
+    const parts = String(line || '').split('>>').map((x) => x.trim())
+    const out = { name: parts[0] || '' }
+    if (parts[1]) out.structure = parts[1]
+    if (parts[2]) out.tendency = parts[2]
+    return out
+  }
+  const addPool = () => setPools((prev) => [...prev, { id: 'pool' + (prev.length + 1), name: '新事件池', events: [] }])
+  const delPool = (idx) => setPools((prev) => prev.filter((_, i) => i !== idx))
 
   const loadLive = async () => {
     try {
@@ -125,7 +206,7 @@ return function RealWorldPanel({ settings, draftSettings, setSettings, save, toa
   }
 
   const pickRegion = async (id) => {
-    // 这里只切换「正在查看/编辑的地区」，她的实际位置不变（要她过去用命令 /小世界 切地区）
+    // 这里只切换「正在查看/编辑的地区」，她的实际位置不变（要她过去用命令 /她的世界 切地区）
     if (dirty) toast && toast('这个地区有没保存的改动，已丢弃')
     const r = await call('/regions/select', { id })
     if (r && r.ok === false) { toast && toast(r.message || '切换失败'); return }
@@ -204,6 +285,13 @@ return function RealWorldPanel({ settings, draftSettings, setSettings, save, toa
     setDirty(false)
   }
 
+  // 地区简介跟地点列表一起保存（她探索出的新地点要贴着这一带的样子写）。
+  // 同步用的 effect 放在 regionNow 定义之后（regionNow 在下面才算出来）。
+  const [regionInfo, setRegionInfo] = useState('')
+  const putRegion = (patch) => {
+    if (patch && typeof patch.info === 'string') setRegionInfo(patch.info)
+    setDirty(true)
+  }
   const patchPlace = (idx, patch) => {
     setPlaces((prev) => prev.map((p, i) => (i === idx ? { ...p, ...patch } : p)))
   }
@@ -222,7 +310,7 @@ return function RealWorldPanel({ settings, draftSettings, setSettings, save, toa
     setBusy(true)
     try {
       const clean = places.filter((p) => String(p.name || '').trim() || String(p.info || '').trim())
-      const r = await call('/regions/save', { id: m.id, places: clean })
+      const r = await call('/regions/save', { id: m.id, info: regionInfo, places: clean })
       if (r && r.ok === false) { toast && toast(r.message || '保存失败'); return }
       setMaps((r.regions && r.regions.list) ? { activeId: r.regions.activeId, list: r.regions.list } : maps)
       const saved = (r.region && r.region.places) || (r.map && r.map.places) || clean
@@ -637,8 +725,81 @@ const MAP_W = 1000 // viewBox 尺寸（正方形）
   }
 
   const regionNow = activeMap() || {}
+  // 切换查看的地区时，把简介同步到输入框（这里 regionNow 才可用）
+  useEffect(() => {
+    setRegionInfo(String(regionNow.info || ''))
+  }, [regionNow.id])
   const bgNow = regionNow.bg || null
   const bgPresets = (live && live.bgPresets) || null
+  // ---- 危险事件池的本地状态 ----
+  const [dangerCfg, setDangerCfg] = useState({ pools: [], chance: 100, safePlaces: [] })
+  const [dangerDirty, setDangerDirty] = useState(false)
+  const [dangerBusy, setDangerBusy] = useState(false)
+
+  const loadDanger = async () => {
+    try {
+      const j = await call('/danger')
+      if (j && j.ok) {
+        setDangerCfg({ pools: j.pools || [], chance: j.chance ?? 100, safePlaces: j.safePlaces || [] })
+        setDangerDirty(false)
+      }
+    } catch (error) { /* 读不到就空着 */ }
+  }
+
+  const patchDangerEvent = (pi, ei, patch) => {
+    setDangerCfg((prev) => {
+      const pools = (prev.pools || []).map((p, i) => i !== pi ? p : ({
+        ...p,
+        events: (p.events || []).map((ev, k) => k !== ei ? ev : { ...ev, ...patch }),
+      }))
+      return { ...prev, pools }
+    })
+    setDangerDirty(true)
+  }
+
+  const addDangerEvent = (pi) => {
+    setDangerCfg((prev) => {
+      const pools = (prev.pools || []).map((p, i) => i !== pi ? p : ({
+        ...p, events: [...(p.events || []), { name: '', hint: '', weight: 1 }],
+      }))
+      return { ...prev, pools }
+    })
+    setDangerDirty(true)
+  }
+
+  const removeDangerEvent = (pi, ei) => {
+    setDangerCfg((prev) => {
+      const pools = (prev.pools || []).map((p, i) => i !== pi ? p : ({
+        ...p, events: (p.events || []).filter((_, k) => k !== ei),
+      }))
+      return { ...prev, pools }
+    })
+    setDangerDirty(true)
+  }
+
+  const saveDanger = async () => {
+    setDangerBusy(true)
+    try {
+      const j = await call('/danger', { pools: dangerCfg.pools, chance: dangerCfg.chance })
+      if (j && j.ok) {
+        setDangerCfg({ ...dangerCfg, pools: j.pools || dangerCfg.pools })
+        setDangerDirty(false)
+        toast && toast('危险事件已保存', 'ok')
+      }
+    } catch (error) { /* ignore */ }
+    setDangerBusy(false)
+  }
+
+  useEffect(() => { loadDanger() }, [])
+
+  const [dreamCfg, setDreamCfg] = useState({ dreams: [] })
+  const loadDreams = async () => {
+    try {
+      const j = await call('/dreams')
+      if (j && j.ok) setDreamCfg({ dreams: j.dreams || [] })
+    } catch (error) { /* 老版本没有就跳过 */ }
+  }
+  useEffect(() => { loadDreams() }, [])
   const nowState = (live && live.state) || {}
   const decisions = (nowState.decisions || []).slice()
   const fmtClock = (ms) => {
@@ -664,6 +825,7 @@ const MAP_W = 1000 // viewBox 尺寸（正方形）
   const TABS = [
     { id: 'status', label: '📊 状态' },
     { id: 'settings', label: '⚙️ 设置' },
+    { id: 'sleep', label: '😴 睡眠' },
     { id: 'map', label: '🗺️ 地图' },
   ]
 
@@ -679,8 +841,62 @@ h(Card, {
           h(Btn, { small: true, onClick: loadLive }, '刷新'))),
       h(Row, { label: '来这里的理由' },
         h('div', { className: 'ab-small', style: { whiteSpace: 'pre-wrap' } }, nowState.reason || '（没写）')),
+      // ---- 精力条 ----
+      h(Row, { label: '精力' },
+        (() => {
+          const en = Number.isFinite(Number(nowState.energy)) ? Math.round(Number(nowState.energy)) : 100
+          const pct = Math.max(0, Math.min(100, en))
+          const color = pct >= 60 ? '#4caf50' : pct >= 30 ? '#ff9800' : '#e53935'
+          const sleeps = nowState.sleep
+          const bits = [`${en}/100`]
+          if (sleeps) {
+            bits.push(sleeps.leftMinutes > 0
+              ? `睡着（${sleeps.kind === 'nap' ? '午睡' : sleeps.kind === 'night' ? '夜里' : '累垮了'}，还有 ${sleeps.leftMinutes} 分钟醒）`
+              : '睡着（快醒了）')
+          } else if (nowState.energySleepy) bits.push('犯困')
+          if (nowState.working) bits.push(`在「${nowState.working.place}」打工`)
+          if (nowState.hereSafe === false) bits.push('这地方不安全')
+          return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 220 } },
+            h('div', {
+              style: {
+                height: 10, borderRadius: 5, overflow: 'hidden',
+                background: 'rgba(128,128,128,0.22)',
+              },
+            }, h('div', { style: { width: `${pct}%`, height: '100%', background: color, transition: 'width .3s' } })),
+            h('span', { className: 'ab-small ab-muted' }, bits.join(' · ')),
+            nowState.dangerLastText
+              ? h('span', { className: 'ab-small ab-muted' }, `上次出事：${nowState.dangerLastText}`)
+              : null)
+        })()),
       h(Row, { label: '移动节奏' },
         h('span', { className: 'ab-small ab-muted' }, phaseText)),
+      h(Row, { label: '打工' },
+        nowState.working
+          ? h('span', { style: { fontWeight: 600 } },
+            `在「${nowState.working.place}」打工`)
+          : h('span', { className: 'ab-small ab-muted' }, '没在打工')),
+      h(Row, { label: '睡眠' },
+        (() => {
+          const sl = nowState.sleep
+          if (sl) {
+            const kindCn = sl.kind === 'nap' ? '午睡' : sl.kind === 'night' ? '夜里' : '累垮了'
+            const left = Number(sl.leftMinutes) || 0
+            return h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+              h('span', { style: { fontWeight: 600 } },
+                `睡着（${kindCn}）`),
+              h('span', { className: 'ab-small ab-muted' },
+                `在「${sl.place || '?'}」${left > 0 ? `，还有 ${left} 分钟醒` : '，快醒了'}`))
+          }
+          const woke = Number(nowState.wokeAt) || 0
+          const wakingMin = Number(nowState.wakingMinutes) || 0
+          if (woke > 0 && wakingMin > 0) {
+            const gapMin = Math.floor((Date.now() - woke) / 60_000)
+            if (gapMin >= 0 && gapMin < wakingMin) {
+              return h('span', { className: 'ab-small' }, `醒着 · 刚睡醒（${gapMin} 分钟前醒的）`)
+            }
+          }
+          return h('span', { className: 'ab-small ab-muted' }, '醒着')
+        })()),
       h('div', { style: { marginTop: 6, marginBottom: 4, fontWeight: 600 } }, `今日路线（${decisions.length} 条）`),
       decisions.length
         ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: '40vh', overflowY: 'auto', paddingRight: 6 } },
@@ -702,11 +918,11 @@ h(Card, {
 
   const settingsCard = (
     h(Card, {
-      title: '小世界',
+      title: '她的世界',
       desc: '从上往下是同一条逻辑：先决定她能不能自己出门，再排出外的时段与节奏，然后是移动方式、汇报、晚回/夜不归宿、每晚总结。',
     },
       // ① 总开关
-      h(Row, { label: '允许她自己出门', hint: '关掉后完全不到点催她申报；其余功能照常。到点提醒固定 100%，节奏由下面的「移动间隔」决定' },
+      h(Row, { label: '允许她自己出门', hint: '关掉后完全不到点催她定行程；其余功能照常。到点提醒固定 100%，节奏由下面的「移动间隔」决定' },
         Switch ? h(Switch, { on: curCfg.allowSelfOuting !== false, onChange: (v) => putCfg({ allowSelfOuting: v }) }) : null),
       // ② 外出时段与节奏
       h(Row, { label: '外出开始时间', hint: 'HH:MM，默认 10:00；时段之外不会催她、也不发消息' },
@@ -715,13 +931,13 @@ h(Card, {
           value: curCfg.startTime ?? '10:00',
           onChange: (e) => putCfg({ startTime: e.target.value }),
         })),
-      h(Row, { label: '外出结束时间', hint: 'HH:MM，默认 22:00；到点会问晚回 / 夜不归宿' },
+      h(Row, { label: '外出结束时间', hint: 'HH:MM，默认 22:00；到点会问晚回 / 夜不归宿。注意：结束时间如果落在她睡觉的时段，到点仍会叫她一次（每次都要跑一轮模型），建议和深夜错开' },
         h('input', {
           className: 'ab-input sm', style: { width: 100, textAlign: 'center' },
           value: curCfg.endTime ?? '22:00',
           onChange: (e) => putCfg({ endTime: e.target.value }),
         })),
-      h(Row, { label: '移动间隔（小时）', hint: '默认 2 小时提醒一次换地方；这个间隔同时也是申报的节奏' },
+      h(Row, { label: '移动间隔（小时）', hint: '默认 2 小时提醒一次换地方；这个间隔同时也是她一天的行程节奏' },
         h('input', {
           className: 'ab-input sm', style: { width: 100, textAlign: 'center' }, type: 'number', min: 0.5, max: 12, step: 0.5,
           value: curCfg.intervalHours ?? 2,
@@ -779,12 +995,381 @@ h(Card, {
             value: curCfg.reflectTime ?? '23:30',
             onChange: (e) => putCfg({ reflectTime: e.target.value }),
           }))),
+      // ⑥.5 和主人一起 / 道别
+      h(Row, { label: '分开时说一句道别', hint: '主人邀你出门、后来分开了（他 10 分钟没说话 / 他说先走 / 你离开那儿）时，跟你说一句道别。关掉就用固定文案（不占模型），打开才让她现写' },
+        h(Switch, { on: curCfg.farewellByModel === true, onChange: (v) => putCfg({ farewellByModel: !!v }) })),
+      // ⑦ 随机事件池
+      h(Row, { label: '随机事件', hint: '她待的地点绑了事件池时，每 10 分钟摇一次、5% 概率触发（概率固定，调不了）；同一次停留最多触发一次。事件在「地图」页里编辑' },
+        h(Switch, { on: curCfg.eventEnabled !== false, onChange: (v) => putCfg({ eventEnabled: !!v }) })),
+      h('div', { style: subRow },
+        h(Row, { label: '两次事件之间至少隔（小时）', hint: '全局冷却：触发过一次之后，这段时间内任何地点都不会再触发（防连着发好几条私聊）；默认 2 小时' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 24, step: 0.5,
+            value: curCfg.eventCooldownHours ?? 2,
+            onChange: (e) => putCfg({ eventCooldownHours: Math.max(0, Math.min(24, Number(e.target.value) || 0)) }),
+          }))),
+      // ⑦.5 探索
+      h(Row, {
+        label: '允许她自己出去探索',
+        hint: '开了之后她可以自己去没去过的地方：在附近转半小时，或者坐车去一个没去过的地区。回来后她会自己起名字、写进地图，并跟你分享。',
+      }, Switch ? h(Switch, { on: curCfg.exploreEnabled === true, onChange: (v) => putCfg({ exploreEnabled: !!v }) }) : null),
+      h('div', { style: subRow },
+        h(Row, { label: '区域内探索耗时（分钟）', hint: '在现在的地区里转一圈要多久，默认 30 分钟' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 5, max: 120, step: 5,
+            value: curCfg.exploreMinutes ?? 30,
+            onChange: (e) => putCfg({ exploreMinutes: Math.max(5, Math.min(120, Number(e.target.value) || 30)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '最多允许她探出几个地点', hint: '-1 = 不限（但每天最多探一次）；到上限后探索功能对她关闭，调高上限或删掉她探出来的地点才会恢复' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: -1, max: 99, step: 1,
+            value: curCfg.exploreMaxPlaces ?? 3,
+            onChange: (e) => putCfg({ exploreMaxPlaces: Math.max(-1, Math.min(99, Math.round(Number(e.target.value)) || 0)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '最多允许她探出几个地区', hint: '-1 = 不限（但每天最多探一次）；她探出来的地区会带「🧭 探索」标签，在「地图」页里能看到' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: -1, max: 99, step: 1,
+            value: curCfg.exploreMaxRegions ?? 1,
+            onChange: (e) => putCfg({ exploreMaxRegions: Math.max(-1, Math.min(99, Math.round(Number(e.target.value)) || 0)) }),
+          }))),
       h('div', { style: { display: 'flex', gap: 8, marginTop: 6, alignItems: 'center' } },
         h(Btn, { onClick: saveCfg, disabled: !cfgDirty || !save }, cfgDirty ? '保存设置' : '已保存'),
         cfgDirty ? h('span', { className: 'ab-small ab-muted' }, '有没保存的改动') : null),
     )
   )
 
+
+  const sleepCard = (
+h(Card, {
+      title: '精力与睡眠',
+      desc: '她自己带一套睡眠：精力会掉、会犯困、会自己睡下。这里调的就是这套的数值。',
+    },
+      // ⑧ 精力 + 睡觉（一个总开关管两套）
+      h(Row, {
+        label: '精力与睡眠',
+        hint: '总开关。开着：她有精力（平时掉、走路掉得快、打工最快、睡着回），'
+          + '精力低了会犯困、见底会当场睡着；晚上到点也会困，安静一阵就自己睡下，做梦也跟着走。'
+          + '关掉就整套停用——不消耗精力、不犯困、不自动睡、不做梦。',
+      }, Switch ? h(Switch, {
+        on: curCfg.energyEnabled !== false && curCfg.sleepEnabled !== false,
+        onChange: (v) => putCfg({ energyEnabled: !!v, sleepEnabled: !!v }),
+      }) : null),
+      h(Row, {
+        label: '用别的睡眠模块',
+        hint: '⚠️ 打开前先把上面的总开关关掉，不然两套逻辑会打架。'
+          + '打开后：没有精力联动、不记录睡觉日程，还可能出现未知 bug。',
+      }, Switch ? h(Switch, { on: curCfg.sleepByPromptBlock === true, onChange: (v) => putCfg({ sleepByPromptBlock: !!v }) }) : null),
+
+      // ---- 精力 ----
+      h('div', { style: { marginTop: 12, marginBottom: 4, fontWeight: 600, fontSize: 13 } }, '精力'),
+      h('div', { style: subRow },
+        h(Row, { label: '平时每小时掉', hint: '什么都不做的正常消耗，默认 4' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 50, step: 1,
+            value: curCfg.energyDrainPerHour ?? 4,
+            onChange: (e) => putCfg({ energyDrainPerHour: Math.max(0, Math.min(50, Number(e.target.value) || 0)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '走路移动时每小时掉', hint: '在地区里走着的这一段，按这个速度算（代替平时那档），默认 12' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 80, step: 1,
+            value: curCfg.energyDrainWalkPerHour ?? 12,
+            onChange: (e) => putCfg({ energyDrainWalkPerHour: Math.max(0, Math.min(80, Number(e.target.value) || 0)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '坐车时每小时掉', hint: '长途那一段（坐着），默认 2' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 50, step: 1,
+            value: curCfg.energyDrainRidePerHour ?? 2,
+            onChange: (e) => putCfg({ energyDrainRidePerHour: Math.max(0, Math.min(50, Number(e.target.value) || 0)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '打工时每小时掉', hint: '挂着「在打工」标记时按这个算（最快），默认 20' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 100, step: 1,
+            value: curCfg.energyDrainWorkPerHour ?? 20,
+            onChange: (e) => putCfg({ energyDrainWorkPerHour: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '低于多少会犯困', hint: '精力掉到这个值以下就开始犯困（反应慢、想找地方歇），默认 20' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 5, max: 60, step: 1,
+            value: curCfg.energySleepyBelow ?? 20,
+            onChange: (e) => putCfg({ energySleepyBelow: Math.max(5, Math.min(60, Number(e.target.value) || 20)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '低于多少会催她找地方', hint: '掉到这个值以下、人又不在带「安全」标签的地点时，会催她换个地方睡，默认 10' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 1, max: 40, step: 1,
+            value: curCfg.energyUrgentBelow ?? 10,
+            onChange: (e) => putCfg({ energyUrgentBelow: Math.max(1, Math.min(40, Number(e.target.value) || 10)) }),
+          }))),
+      // ---- 睡觉 ----
+      h('div', { style: { marginTop: 12, marginBottom: 4, fontWeight: 600, fontSize: 13 } }, '睡觉'),
+      h('div', { style: subRow },
+        h(Row, { label: '几点开始犯困', hint: '过了这个点就跟精力低一样会犯困；真正睡下去还要看下面的「几点允许入睡」' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 100, textAlign: 'center' }, type: 'time',
+            value: curCfg.sleepyFromTime || '23:00',
+            onChange: (e) => putCfg({ sleepyFromTime: e.target.value || '23:00' }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '几点到几点允许睡', hint: '默认 00:00 到起床时间；这段时间里犯困又没人说话，才会真的睡下去' },
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+            h('input', {
+              className: 'ab-input sm', style: { width: 100, textAlign: 'center' }, type: 'time',
+              value: curCfg.autoSleepFromTime || '00:00',
+              onChange: (e) => putCfg({ autoSleepFromTime: e.target.value || '00:00' }),
+            }),
+            h('span', { className: 'ab-small ab-muted' }, '→'),
+            h('input', {
+              className: 'ab-input sm', style: { width: 100, textAlign: 'center' }, type: 'time',
+              value: curCfg.wakeTime || '08:00',
+              onChange: (e) => putCfg({ wakeTime: e.target.value || '08:00' }),
+            })))),
+      h('div', { style: subRow },
+        h(Row, { label: '起床时间随机波动（±分钟）', hint: '真人不总是同一分钟醒：睡下时按这个范围随机偏一点，默认 ±20 分钟；填 0 就精确到点' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 120, step: 5,
+            value: curCfg.wakeJitterMinutes ?? 20,
+            onChange: (e) => putCfg({ wakeJitterMinutes: Math.max(0, Math.min(120, Number(e.target.value) || 0)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '夜里多久没人说话才睡（分钟）', hint: '犯困之后，私聊安静这么久就直接睡下去，默认 10' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 1, max: 180, step: 1,
+            value: curCfg.nightSilenceMinutes ?? 10,
+            onChange: (e) => putCfg({ nightSilenceMinutes: Math.max(1, Math.min(180, Number(e.target.value) || 10)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '睡前准备期（分钟）', hint: '满足入睡条件后不是立刻睡，先等这么一段随机时间（真躺下到睡着也要一会儿）。这期间被私聊就作废，要重新满足条件才会再来' },
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+            h('input', {
+              className: 'ab-input sm', style: { width: 80, textAlign: 'center' }, type: 'number', min: 1, max: 60, step: 1,
+              value: curCfg.sleepPrepMinMinutes ?? 5,
+              onChange: (e) => putCfg({ sleepPrepMinMinutes: Math.max(1, Math.min(60, Number(e.target.value) || 5)) }),
+            }),
+            h('span', { className: 'ab-small ab-muted' }, '~'),
+            h('input', {
+              className: 'ab-input sm', style: { width: 80, textAlign: 'center' }, type: 'number', min: 1, max: 60, step: 1,
+              value: curCfg.sleepPrepMaxMinutes ?? 10,
+              onChange: (e) => putCfg({ sleepPrepMaxMinutes: Math.max(1, Math.min(60, Number(e.target.value) || 10)) }),
+            })))),
+      h(Row, {
+        label: '说「晚安」就进准备期',
+        hint: '犯困时别人跟她说「晚安 / 睡吧 / 早点睡」这类结束语 → 进入睡前准备期（不是立刻睡）。她要是被别的话叫住，准备期就作废',
+      }, Switch ? h(Switch, { on: curCfg.prepOnGoodnight !== false, onChange: (v) => putCfg({ prepOnGoodnight: !!v }) }) : null),
+      h('div', { style: subRow },
+        h(Row, { label: '午睡窗口', hint: '这段时间里犯困、又安静够了，就会去午睡' },
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+            h('input', {
+              className: 'ab-input sm', style: { width: 100, textAlign: 'center' }, type: 'time',
+              value: curCfg.napStartTime || '13:00',
+              onChange: (e) => putCfg({ napStartTime: e.target.value || '13:00' }),
+            }),
+            h('span', { className: 'ab-small ab-muted' }, '→'),
+            h('input', {
+              className: 'ab-input sm', style: { width: 100, textAlign: 'center' }, type: 'time',
+              value: curCfg.napEndTime || '15:00',
+              onChange: (e) => putCfg({ napEndTime: e.target.value || '15:00' }),
+            })))),
+      h('div', { style: subRow },
+        h(Row, { label: '午睡要安静多久（分钟）', hint: '默认 30' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 5, max: 180, step: 5,
+            value: curCfg.napSilenceMinutes ?? 30,
+            onChange: (e) => putCfg({ napSilenceMinutes: Math.max(5, Math.min(180, Number(e.target.value) || 30)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '午睡睡多久（小时）', hint: '默认 2' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0.5, max: 6, step: 0.5,
+            value: curCfg.napHours ?? 2,
+            onChange: (e) => putCfg({ napHours: Math.max(0.5, Math.min(6, Number(e.target.value) || 2)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '精力见底强制睡多久（小时）', hint: '精力归零又不在午睡/夜间窗口时，睡这么久再醒，默认 1' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0.5, max: 8, step: 0.5,
+            value: curCfg.forceSleepHours ?? 1,
+            onChange: (e) => putCfg({ forceSleepHours: Math.max(0.5, Math.min(8, Number(e.target.value) || 1)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '睡一小时回多少精力', hint: '睡着期间按这个速度回，默认 18' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 1, max: 60, step: 1,
+            value: curCfg.sleepEnergyRestore ?? 18,
+            onChange: (e) => putCfg({ sleepEnergyRestore: Math.max(1, Math.min(60, Number(e.target.value) || 18)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '醒来后「刚睡醒」持续（分钟）', hint: '醒来这段时间她会迷糊：眼睛发涩、反应慢、说话含糊。默认 10，填 0 就不提' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 120, step: 5,
+            value: curCfg.wakingMinutes ?? 10,
+            onChange: (e) => putCfg({ wakingMinutes: Math.max(0, Math.min(120, Number(e.target.value) || 0)) }),
+          }))),
+      // ⑨.5 睡着时被私聊叫醒
+      h(Row, {
+        label: '睡着时被私聊叫醒',
+        hint: '睡着期间有人私聊她：前几条不理，之后越叫越容易醒。关掉就是睡死，睡够才睁眼。',
+      }, Switch ? h(Switch, { on: curCfg.wakeByChatEnabled !== false, onChange: (v) => putCfg({ wakeByChatEnabled: !!v }) }) : null),
+      h('div', { style: subRow },
+        h(Row, { label: '前几条不唤醒', hint: '默认 3：头三条私聊当没听见（大概在装睡）' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 20, step: 1,
+            value: curCfg.wakeByChatAfter ?? 3,
+            onChange: (e) => putCfg({ wakeByChatAfter: Math.max(0, Math.min(20, Math.round(Number(e.target.value)) || 0)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '之后每条叠加概率（%）', hint: '默认 25：第 4 条 25%、第 5 条 50%、第 6 条 75%、第 7 条必醒' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 1, max: 100, step: 5,
+            value: curCfg.wakeByChatChance ?? 25,
+            onChange: (e) => putCfg({ wakeByChatChance: Math.max(1, Math.min(100, Number(e.target.value) || 25)) }),
+          }))),
+      // ---- 做梦 ----
+      h('div', { style: { marginTop: 12, marginBottom: 4, fontWeight: 600, fontSize: 13 } }, '做梦'),
+      h(Row, {
+        label: '做梦',
+        hint: '睡着满一小时后开始尝试做梦，之后每小时试一次、两段之间至少隔 2 小时，单次睡眠最多几段见下面。'
+          + '每次从四类来源随机抽关键词：手动意象、记忆、身体感受（部位+质感+强度）、最近 3 段日程。',
+      }, Switch ? h(Switch, { on: curCfg.dreamEnabled !== false, onChange: (v) => putCfg({ dreamEnabled: !!v }) }) : null),
+      h('div', { style: subRow },
+        h(Row, { label: '睡着多久后开始试（分钟）', hint: '默认 60：睡够一小时才可能做梦' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 5, max: 300, step: 5,
+            value: curCfg.dreamStartAfterMinutes ?? 60,
+            onChange: (e) => putCfg({ dreamStartAfterMinutes: Math.max(5, Math.min(300, Number(e.target.value) || 60)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '两段梦之间至少隔（分钟）', hint: '默认 120（两小时）' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 600, step: 10,
+            value: curCfg.dreamCooldownMinutes ?? 120,
+            onChange: (e) => putCfg({ dreamCooldownMinutes: Math.max(0, Math.min(600, Number(e.target.value) || 0)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '一次睡眠最多几段梦', hint: '默认 2' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 1, max: 20, step: 1,
+            value: curCfg.dreamMaxPerSleep ?? 2,
+            onChange: (e) => putCfg({ dreamMaxPerSleep: Math.max(1, Math.min(20, Math.round(Number(e.target.value)) || 2)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '最近日程参与概率（%）', hint: '默认 20：不是每段梦都会带今天去过哪儿，只是偶尔飘进来' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 100, step: 5,
+            value: curCfg.dreamTrailChance ?? 20,
+            onChange: (e) => putCfg({ dreamTrailChance: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }),
+          }))),
+      h('div', { style: subRow },
+        h(Row, { label: '每次抽几个关键词', hint: '默认 5：从手动意象/记忆/身体感受/最近日程里随机组合' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 2, max: 12, step: 1,
+            value: curCfg.dreamKeywordCount ?? 5,
+            onChange: (e) => putCfg({ dreamKeywordCount: Math.max(2, Math.min(12, Math.round(Number(e.target.value)) || 5)) }),
+          }))),
+      h('div', { style: { marginBottom: 6 } },
+        h('div', { className: 'ab-small ab-muted', style: { marginBottom: 4 } }, '手动意象（逗号或换行分隔）'),
+        h('textarea', {
+          className: 'ab-input', rows: 3, style: { width: '100%', resize: 'vertical' },
+          value: curCfg.dreamTags ?? '',
+          placeholder: '旧房子, 走不完的路, 熟人, 水',
+          onChange: (e) => putCfg({ dreamTags: e.target.value }),
+        })),
+      h(Row, {
+        label: '做梦时带上破甲规则',
+        hint: '从 purge 的 prompt-inject.md 里只取「写作/输出」那两段，身份类段落丢掉。关掉就只用内置的写作规矩',
+      }, Switch ? h(Switch, { on: curCfg.dreamUsePurge !== false, onChange: (v) => putCfg({ dreamUsePurge: !!v }) }) : null),
+      h(Row, {
+        label: '读动作模块的身体感受',
+        hint: '做梦时随机抽一组「部位 + 质感 + 强度」当关键词；动作模块没装就不加',
+      }, Switch ? h(Switch, { on: curCfg.dreamReadSensation !== false, onChange: (v) => putCfg({ dreamReadSensation: !!v }) }) : null),
+      // 最近的梦
+      h('div', { style: { marginTop: 10, marginBottom: 4, fontWeight: 600 } }, `最近的梦（${(dreamCfg.dreams || []).length} 段）`),
+      (dreamCfg.dreams || []).length
+        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, maxHeight: '40vh', overflowY: 'auto', paddingRight: 6 } },
+          (dreamCfg.dreams || []).map((d, i) => h('div', {
+            key: i,
+            style: { borderLeft: '3px solid var(--ab-line, rgba(128,128,128,.3))', paddingLeft: 8, fontSize: 13 },
+          },
+            h('div', { style: { fontWeight: 600 } },
+              `${fmtClock(d.at)} · ${({ 1: '很淡', 2: '零碎', 3: '清楚', 4: '强烈', 5: '忘不掉' })[d.level] || d.level}`
+              + (d.tags?.length ? ` · ${d.tags.join('、')}` : '')),
+            h('div', { className: 'ab-small ab-muted', style: { whiteSpace: 'pre-wrap', marginTop: 2 } }, String(d.text || '').slice(0, 300)),
+            d.keywords?.length
+              ? h('div', { className: 'ab-small ab-muted', style: { marginTop: 2, opacity: 0.7 } }, `关键词：${d.keywords.join('、')}`)
+              : null)))
+        : h('div', { className: 'ab-small ab-muted' }, '还没做过梦'),
+      // ---- 不安全的地方 ----
+      h('div', { style: { marginTop: 12, marginBottom: 4, fontWeight: 600, fontSize: 13 } }, '不安全的地方'),
+      h(Row, {
+        label: '在不安全的地方睡着会出事',
+        hint: '地点不带「安全」标签就是不安全。在那儿睡着，有概率碰上意外（醒来会告诉她），事件在「地图」页的「危险事件」里编辑。',
+      }, Switch ? h(Switch, { on: curCfg.dangerEnabled !== false, onChange: (v) => putCfg({ dangerEnabled: !!v }) }) : null),
+      h('div', { style: subRow },
+        h(Row, { label: '出事的概率（%）', hint: '每次在不安全的地方睡着时，按这个概率摇一次，默认 100' },
+          h('input', {
+            className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 100, step: 5,
+            value: curCfg.dangerChance ?? 100,
+            onChange: (e) => putCfg({ dangerChance: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }),
+          }))),
+      h('div', { style: { display: 'flex', gap: 8, marginTop: 6, alignItems: 'center' } },
+        h(Btn, { onClick: saveCfg, disabled: !cfgDirty || !save }, cfgDirty ? '保存设置' : '已保存'),
+        cfgDirty ? h('span', { className: 'ab-small ab-muted' }, '有没保存的改动') : null),
+    )
+  )
+
+  const dangerCard = (
+h(Card, {
+      title: '危险事件（不安全的地方睡着）',
+      desc: '地点不带「🏠 安全」标签就是不安全。在那儿睡着时按下面的概率摇一次，按权重抽一条，醒来会告诉她。'
+        + '写法：名字 > 醒来提示 > 权重。名字写「发生了什么」（鞋子不见了），提示写「醒来后的发现」（你醒来后发现鞋子丢了一只）——'
+        + '不要在这里交代她是在不安全的地方睡着的，那句话由出事这件事本身带出来。',
+    },
+      h('div', { style: { ...rowBtn, marginBottom: 8 } },
+        h('span', { className: 'ab-small ab-muted' }, '触发概率（%）'),
+        h('input', {
+          className: 'ab-input sm', style: { width: 90, textAlign: 'center' }, type: 'number', min: 0, max: 100, step: 5,
+          value: dangerCfg.chance ?? 100,
+          onChange: (e) => setDangerCfg({ ...dangerCfg, chance: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }),
+        }),
+        h(Btn, { small: true, disabled: dangerBusy || !dangerDirty, onClick: saveDanger }, dangerBusy ? '保存中…' : (dangerDirty ? '保存危险事件' : '已保存')),
+        dangerDirty ? h('span', { className: 'ab-small ab-muted' }, '有没保存的改动') : null),
+      h('div', { style: { marginBottom: 6, fontSize: 12, opacity: 0.7 } },
+        `安全地点：${(dangerCfg.safePlaces || []).length ? dangerCfg.safePlaces.join('、') : '（还没有地点带安全标签）'}`),
+      (dangerCfg.pools || []).length
+        ? (dangerCfg.pools || []).map((pool, pi) => h('div', { key: pi, style: { marginBottom: 12 } },
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 } },
+            h('span', { style: { fontWeight: 600 } }, pool.name || `危险池 ${pi + 1}`),
+            h('span', { className: 'ab-small ab-muted' }, `${(pool.events || []).length} 条`)),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+            (pool.events || []).map((ev, ei) => h('div', { key: ei, style: { display: 'flex', gap: 6, alignItems: 'flex-start' } },
+              h('input', {
+                className: 'ab-input sm', style: { width: 110 },
+                value: ev.name || '',
+                placeholder: '发生了什么（鞋子不见了）',
+                onChange: (e) => patchDangerEvent(pi, ei, { name: e.target.value }),
+              }),
+              h('input', {
+                className: 'ab-input', style: { flex: 1, minWidth: 180 },
+                value: ev.hint || '',
+                placeholder: '醒来后的发现（你醒来后发现……）',
+                onChange: (e) => patchDangerEvent(pi, ei, { hint: e.target.value }),
+              }),
+              h('input', {
+                className: 'ab-input sm', style: { width: 70, textAlign: 'center' }, type: 'number', min: 1, max: 1000, step: 1,
+                value: ev.weight ?? 1,
+                title: '权重（越大越容易被抽到）',
+                onChange: (e) => patchDangerEvent(pi, ei, { weight: Math.max(1, Math.min(1000, Math.round(Number(e.target.value)) || 1)) }),
+              }),
+              h(Btn, { small: true, onClick: () => removeDangerEvent(pi, ei) }, '删')))),
+          h(Btn, { small: true, onClick: () => addDangerEvent(pi) }, '+ 加一条事件')))
+        : h('div', { className: 'ab-small ab-muted' }, '还没有危险池'),
+    )
+  )
 
   const presetCard = (
     h(Card, {
@@ -838,6 +1423,18 @@ h(Card, {
           : null,
       ),
 
+      h('div', { style: { ...rowBtn, marginBottom: 8 } },
+        h('span', { className: 'ab-small ab-muted', style: { minWidth: 62 } }, '地区简介'),
+        h('input', {
+          className: 'ab-input',
+          style: { flex: 1, minWidth: 220 },
+          placeholder: '一句话说清这一带什么样（她探索出的新地点会贴着这个风格写）',
+          value: regionInfo,
+          onChange: (e) => putRegion({ info: e.target.value }),
+          onKeyDown: (e) => { if (e.key === 'Enter' && dirty) saveMapNow() },
+        }),
+        h(Btn, { small: true, onClick: saveMapNow, disabled: busy || !dirty },
+          busy ? '保存中…' : (dirty ? '保存地区' : '没有改动'))),
       h('div', { className: 'ab-small ab-muted', style: { marginBottom: 8 } },
         (live && live.travel)
           ? `🚶 正在路上：${live.travel.steps[live.travel.index] ? `${live.travel.steps[live.travel.index].kind === 'ride' ? '乘车' : '走路'} → ${live.travel.target.placeName}` : '即将到达'}（第 ${Math.min(live.travel.index + 1, live.travel.steps.length)}/${live.travel.steps.length} 段）`
@@ -1020,6 +1617,35 @@ h(Card, {
                 value: mapDraft.info || '',
                 onChange: (e) => setMapDraft((prev) => ({ ...prev, info: e.target.value })),
               }),
+              h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+                h('span', { className: 'ab-small ab-muted' }, '标签'),
+                TAGS.map((t) => {
+                  const on = Array.isArray(mapDraft.tags) && mapDraft.tags.includes(t.key)
+                  return h(Btn, {
+                    key: t.key,
+                    small: true,
+                    kind: on ? 'primary' : undefined,
+                    onClick: () => setMapDraft((prev) => {
+                      const tags = Array.isArray(prev?.tags) ? [...prev.tags] : []
+                      const at = tags.indexOf(t.key)
+                      if (at >= 0) tags.splice(at, 1)
+                      else tags.push(t.key)
+                      return { ...prev, tags }
+                    }),
+                    title: t.note || t.key,
+                  }, `${t.emoji} ${t.label || t.key}${on ? ' ✓' : ''}`)
+                }),
+                h('span', { className: 'ab-small ab-muted' }, TAGS.map((t) => `${t.emoji} ${t.note}`).join(' / '))),
+              h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+                h('span', { className: 'ab-small ab-muted' }, '随机事件池'),
+                Select
+                  ? h(Select, {
+                    value: mapDraft.poolId || '',
+                    options: [{ value: '', label: '不绑定' }, ...(pools || []).map((p) => ({ value: p.id, label: `${p.name}（${(p.events || []).length} 条）` }))],
+                    onChange: (v) => setMapDraft((prev) => ({ ...prev, poolId: v })),
+                  })
+                  : null,
+                h('span', { className: 'ab-small ab-muted' }, '绑了才有随机事件')),
               h('div', { className: 'ab-small ab-muted' },
                 `坐标 ${Math.round((mapDraft.x ?? 0) * 2000)} , ${Math.round((mapDraft.y ?? 0) * 2000)} m（0~2000）`),
               mapDraft.name !== '家' && !mapDraft.station
@@ -1046,6 +1672,46 @@ h(Card, {
     )
   )
 
+  const eventPoolCard = (
+    h(Card, {
+      title: '随机事件池',
+      desc: '每一组是一个事件池，里面每行一条事件：只写名字就是一件日常小事（不要求流程）；想要经过/倾向就写成「名字 >> 经过 >> 倾向」，后两段可省。地点在下面「地点卡片」或地图编辑里绑定池子；'
+        + '她待在绑了池子的地点时，每 10 分钟摇一次、5% 概率触发，同一次停留最多一次，同一地点两次之间隔 eventCooldownHours（默认 2 小时，可在「设置」里调）。'
+        + '触发后她会照这条事件 + 当前地点，用自己的话讲给主人听。',
+    },
+      (pools || []).length
+        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          pools.map((p, i) => h('div', { key: i, style: cardStyle },
+            h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+              h('span', { className: 'ab-small ab-muted' }, `#${i + 1}`),
+              h('input', {
+                className: 'ab-input', style: { flex: 1, fontWeight: 600 },
+                placeholder: '池子名字',
+                value: p.name || '',
+                onChange: (e) => patchPool(i, { name: e.target.value }),
+              }),
+              h('span', { className: 'ab-small ab-muted' }, `${(p.events || []).length} 条`),
+              h(Btn, { small: true, onClick: () => delPool(i) }, '删除池')),
+            h('textarea', {
+              className: 'ab-textarea', rows: 5, style: { width: '100%' },
+              placeholder: '每行一条事件。只写名字 = 日常小事（不要求流程）：\n'
+                + '捡到钱了\n'
+                + '看到一个奇怪的人\n'
+                + '\n想让它有经过 / 倾向时用 >> 分隔（两段都可省）：\n'
+                + '捡到钱了 >> 在便利店门口看到一张折起来的千元钞，犹豫要不要交给店员 >> 有点得意，又怕被说贪',
+              value: (p.events || []).map(evToLine).join('\n'),
+              onChange: (e) => patchPool(i, {
+                events: String(e.target.value || '').split('\n').map((x) => x.trim()).filter(Boolean).map(lineToEv),
+              }),
+            }))))
+        : h(Empty, { icon: '🎲', text: '还没有事件池，点下面的「新建事件池」' }),
+      h('div', { style: { display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' } },
+        h(Btn, { onClick: addPool }, '新建事件池'),
+        h(Btn, { onClick: savePools, disabled: !(pools || []).length }, '保存事件池'),
+        h('span', { className: 'ab-small ab-muted' }, '概率固定 5%，不给调')),
+    )
+  )
+
   const regionCard = (
 h(Card, {
       title: '地点卡片',
@@ -1056,7 +1722,7 @@ h(Card, {
       h('div', { style: { ...rowBtn, marginBottom: 10 } },
         h(Btn, { onClick: saveMapNow, disabled: busy || !dirty }, busy ? '保存中…' : (dirty ? '保存地区' : '没有改动')),
         h(Btn, { onClick: addPlace }, '添加地点'),
-        dirty ? h('span', { className: 'ab-small ab-muted' }, '有没保存的地点改动') : null),
+        dirty ? h('span', { className: 'ab-small ab-muted' }, '有没保存的改动（地点 / 地区简介）') : null),
 
       places.length
         ? h('div', {
@@ -1092,9 +1758,11 @@ h(Card, {
                 key: t.key,
                 small: true,
                 onClick: () => toggleTag(i, t.key),
-                title: on ? `取消「${t.key}」标签` : `标记为「${t.key}」`,
-              }, `${t.emoji} ${t.key}${on ? ' ✓' : ''}`)
-            })),
+                title: t.note || t.key,
+              }, `${t.emoji} ${t.label || t.key}${on ? ' ✓' : ''}`)
+            }),
+            h('span', { className: 'ab-small ab-muted', style: { flexBasis: '100%', marginTop: 2 } },
+              TAGS.map((t) => `${t.emoji} ${t.note}`).join(' / '))),
           p.name !== '家' && !p.station
             ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
               h('span', { className: 'ab-small ab-muted' }, '喜好'),
@@ -1111,7 +1779,16 @@ h(Card, {
             placeholder: p.name === '家' ? '家的样子（留空用默认：一室一厅的小公寓……）' : '这地方是什么样（一句话）',
             value: p.info || '',
             onChange: (e) => patchPlace(i, { info: e.target.value }),
-          }))))
+          }),
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+            h('span', { className: 'ab-small ab-muted' }, '随机事件池'),
+            Select
+              ? h(Select, {
+                value: p.poolId || '',
+                options: [{ value: '', label: '不绑定' }, ...(pools || []).map((x) => ({ value: x.id, label: x.name }))],
+                onChange: (v) => patchPlace(i, { poolId: v }),
+              })
+              : null))))
         : h(Empty, { icon: '📍', text: '这张地图还没有地点，点「添加地点」' }),
     )
   )
@@ -1128,8 +1805,10 @@ h(Card, {
       }, t.label))),
     tab === 'status' ? statusCard : null,
     tab === 'settings' ? settingsCard : null,
+    tab === 'sleep' ? sleepCard : null,
     tab === 'map'
-      ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } }, presetCard, mapCard, regionCard)
+      ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+        presetCard, mapCard, eventPoolCard, dangerCard, regionCard)
       : null,
   )
 }
