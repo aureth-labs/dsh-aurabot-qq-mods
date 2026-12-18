@@ -1,0 +1,14 @@
+{
+  "id": "settings-butler",
+  "name": "设置管家",
+  "version": "1.0.0",
+  "description": "让她能看能改几乎所有模块的设置：只锁 anti-ai / speak-natural / memory 三个，密钥字段一律屏蔽，基础设施项不给改",
+  "category": "manage",
+  "tags": ["设置", "配置", "管理"],
+  "author": "YG",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["plugin-config", "plugin-internals"]
+}
