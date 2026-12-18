@@ -1,0 +1,14 @@
+{
+  "id": "link-vault",
+  "name": "链接库",
+  "version": "1.0.0",
+  "description": "存她看到和主人发来的链接：标题、地址、时长、作者一起落盘，能按时长和关键词搜回来，同一条内容自动去重",
+  "category": "tool",
+  "tags": ["链接", "收藏", "检索"],
+  "author": "YG",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem"]
+}
