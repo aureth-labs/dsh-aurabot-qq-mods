@@ -1,0 +1,14 @@
+{
+  "id": "companionship",
+  "name": "养成时间与近况",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "记住开始养她的日期和天数（含百日/周年），并把身体近况写进记忆，让她跟得上持续的不适",
+  "category": "social",
+  "tags": ["记忆", "养成", "近况"],
+  "author": "YG",
+  "license": "MIT",
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem", "plugin-config"]
+}
