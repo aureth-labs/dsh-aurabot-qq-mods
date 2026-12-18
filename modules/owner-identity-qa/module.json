@@ -1,0 +1,15 @@
+{
+  "id": "owner-identity-qa",
+  "name": "主人身份自定义回答",
+  "version": "1.1.0",
+  "description": "别人问起主人/归属时按配置回答；身份事实以配置为准，话术随机、自然、不主动刷身份。",
+  "category": "social",
+  "tags": ["主人", "身份", "归属", "自定义回答", "QQ"],
+  "platforms": ["qq"],
+  "author": "Aurora (wansanmu)",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.0.0",
+  "requires": [],
+  "capabilities": []
+}
