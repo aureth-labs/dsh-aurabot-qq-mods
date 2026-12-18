@@ -1,0 +1,23 @@
+{
+  "id": "persona-memory",
+  "name": "记忆管理器",
+  "version": "0.1.0-beta.8",
+  "description": "按人设整理长期聊天，按需回忆旧事、纠正记错的内容，可保留设定重新开始。与「跨会话记忆」不能同时启用，需安装 Aurabot 和 DSH 适配。",
+  "category": "manage",
+  "tags": [
+    "记忆",
+    "人设",
+    "长期互动"
+  ],
+  "author": "Yobak",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0-beta.1",
+  "requires": [],
+  "capabilities": [
+    "network",
+    "filesystem",
+    "plugin-config",
+    "plugin-internals"
+  ]
+}
