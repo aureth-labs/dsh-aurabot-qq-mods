@@ -1,0 +1,14 @@
+{
+  "id": "proactive-fill",
+  "name": "主动补一句",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "目的引擎判沉默后，用更宽的标准再判断一次要不要主动说话；自带冷场判定、间隔、每日上限和安静时段",
+  "category": "social",
+  "tags": ["主动", "搭话", "陪伴"],
+  "author": "YG",
+  "license": "MIT",
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem", "plugin-config", "plugin-internals"]
+}
