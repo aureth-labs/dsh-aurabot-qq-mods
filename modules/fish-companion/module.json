@@ -1,6 +1,6 @@
 {
-  "id": "fish-companion", "name": "给鱼养宠物", "version": "0.7.1", "api": 1,
-  "description": "给鱼养一只小小肥鱼、小鹦鹉或小橘猫。鱼可以给它起名、改样貌和性格，也能在你没聊天时写信叫醒它。宠物回完信就睡，你可以翻看它们的往来，设置每天的叫醒次数。",
+  "id": "fish-companion", "name": "给鱼养宠物", "version": "0.8.2", "api": 1,
+  "description": "给肥鱼养一只宠物。支持主人点名写信、自动聊天时段与间隔、回信记录和自定义形象。",
   "category": "social", "tags": ["宠物", "信箱"], "author": "fish-companion contributors",
   "license": "MIT", "minPluginVersion": "1.3.1", "requires": [],
   "capabilities": ["filesystem", "plugin-config", "plugin-internals"]
