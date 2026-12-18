@@ -1,0 +1,14 @@
+{
+  "id": "persona-edit",
+  "name": "人格自修改",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "让她能改自己的人设并持久保存：用补丁文件叠加在原人格上，原文件不动、可随时撤销、重启不丢",
+  "category": "manage",
+  "tags": ["人格", "自修改", "持久化"],
+  "author": "YG",
+  "license": "MIT",
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem", "plugin-config", "plugin-internals"]
+}
