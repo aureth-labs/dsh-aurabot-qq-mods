@@ -1,0 +1,14 @@
+{
+  "id": "sticker-sense",
+  "name": "表情语义解读",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "给表情库里的每张图生成语义解读（画面/文字/情绪/场合/梗），被问「你发的这个表情什么意思」时答得上来",
+  "category": "social",
+  "tags": ["表情包", "语义", "识图"],
+  "author": "YG",
+  "license": "MIT",
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem", "plugin-config", "plugin-internals"]
+}
