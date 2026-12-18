@@ -1,0 +1,14 @@
+{
+  "id": "sleep-wake",
+  "name": "睡眠唤醒",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "她睡着时主人找她，按紧急度判断该不该叫醒；叫醒后告诉她是谁找了、说了什么；醒来主动提漏掉的消息",
+  "category": "social",
+  "tags": ["睡眠", "唤醒", "作息"],
+  "author": "YG",
+  "license": "MIT",
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem", "plugin-config", "plugin-internals"]
+}
