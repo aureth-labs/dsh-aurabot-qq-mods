@@ -1,0 +1,15 @@
+{
+  "id": "char-look",
+  "name": "人设一致出图",
+  "version": "1.0.0",
+  "description": "给角色建一张外观卡：画图前把外观、锚点和头身比钉死，画完体检，防止被画成萝莉或形象跑偏。",
+  "category": "creative",
+  "tags": ["角色", "人设", "生图", "一致性"],
+  "platforms": ["qq"],
+  "author": "Lcusar",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": ["filesystem", "plugin-config"]
+}
