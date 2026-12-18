@@ -1,6 +1,6 @@
 {
   "name": "aurabot-owner-identity-qa",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Aurabot QQ 机器人主人身份自定义回答模块，身份事实全部来自配置，话术随机自然。",
