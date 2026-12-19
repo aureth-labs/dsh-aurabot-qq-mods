@@ -1,0 +1,14 @@
+{
+  "id": "life-shot",
+  "name": "生活画面",
+  "version": "1.0.0",
+  "description": "把她的虚拟生活——余额、背包、吃的和最近玩的游戏——交给生图模块画成一张生活画面，发到聊天里。",
+  "category": "creative",
+  "tags": ["虚拟生活", "生活画面", "生图", "小屋世界", "小游戏"],
+  "author": "qweqwetyvfgj-png",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": ["imagegen"],
+  "capabilities": ["filesystem"]
+}
