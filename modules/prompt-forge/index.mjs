@@ -2,6 +2,7 @@
 // 提示词生成器：把一句画面拼成她那套七段骨架的完整提示词，顺手挑配色、剪禁忌词。
 import { auditPrompt, composePrompt, isRedEyes, PALETTES, pickPalette } from './lib/build.mjs'
 import { RATIOS, ratioTable, resolveRatio } from './lib/ratios.mjs'
+import { formatPoses, loadCatalog, searchPoses } from './lib/gallery.mjs'
 
 const USAGE = [
   '提示词生成器：',
@@ -23,13 +24,14 @@ const BY_CN = Object.fromEntries(Object.entries(PALETTE_CN).map(([k, v]) => [v, 
 export default {
   id: 'prompt-forge',
   name: '提示词生成器',
-  version: '1.3.0',
+  version: '1.4.0',
   api: 1,
-  description: '把一句画面拼成七段骨架的完整画图提示词：自动挑配色、剪掉禁忌词、出完还自检一遍。',
+  description: '把一句画面拼成画法骨架的完整画图提示词：自动挑配色、剪掉禁忌词、出完还自检一遍；顺带查姿势参考图库。',
   navGroup: 'home',
   defaults: {
     enabled: true,
     mode: 'portrait',
+    poseCatalog: 'F:\\aurabot-data\\templates\\pose-gallery\\pose-reference-all\\references\\catalog.csv',
   },
   settings: [
     { key: 'enabled', label: '启用', type: 'switch', hint: '关掉就不挂工具，命令还能用。' },
@@ -43,14 +45,39 @@ export default {
       ],
       hint: '不写「横幅」时用哪个。',
     },
+    {
+      key: 'poseCatalog',
+      label: '姿势目录',
+      type: 'text',
+      hint: '姿势参考图库的 catalog.csv 绝对路径。查名字用，不读图片。',
+    },
   ],
 
   setup(api) {
     const settings = () => {
       const s = api.settings() || {}
-      return { enabled: s.enabled !== false, mode: s.mode === 'wallpaper' ? 'wallpaper' : 'portrait' }
+      return {
+        enabled: s.enabled !== false,
+        mode: s.mode === 'wallpaper' ? 'wallpaper' : 'portrait',
+        poseCatalog: String(s.poseCatalog || '').trim(),
+      }
     }
     const isOwner = (chat) => Boolean(chat && api.isOwner(chat.userId))
+
+    // 姿势图库只查名字和角度：给它一个关键词，回「名字｜角度｜分类」，让她照着写动作
+    const poseSearch = (keyword, { angle = '', limit = 6 } = {}) => {
+      const { rows, error } = loadCatalog(settings().poseCatalog)
+      if (error) return { ok: false, message: error, list: [] }
+      const all = searchPoses(rows, keyword, { angle, limit })
+      return { ok: true, list: all, message: formatPoses(all, { keyword, total: rows.length }) }
+    }
+
+    // 拼提示词时顺手查一条，塞一句「这组姿势大致长什么样」
+    const lookPose = (keyword) => {
+      const r = poseSearch(keyword, { limit: 3 })
+      if (!r.ok || !r.list.length) return ''
+      return r.list.map((g) => `${g.name}（${g.angles.join('/')}）`).join('；')
+    }
 
     const build = (opts) => {
       const scene = String(opts.scene || '').trim()
@@ -75,7 +102,10 @@ export default {
           poseBlock = found
           poseName = wanted
         } else {
-          poseBlock = `【姿势约束】「${wanted}」这套约束没查到（pose-guard 没开？），按普通姿势画。`
+          const found2 = lookPose(wanted)
+          poseBlock = found2
+            ? `【姿势参考】「${wanted}」：${found2}`
+            : `【姿势约束】「${wanted}」查不到（pose-guard 和姿势图库都没有），按普通姿势画。`
         }
       }
       // 画幅比例：用户点名了就按那个来，没点就按默认 mode
@@ -111,6 +141,22 @@ export default {
       const tail = r.audit.ok ? '自检：通过' : `自检：${r.audit.issues.join('；')}`
       return `${head}\n${tail}\n\n${r.prompt}`
     }
+
+    api.command({
+      name: '姿势库',
+      aliases: ['pose-lib'],
+      desc: '姿势参考图库检索：/姿势库 侧坐 [角度]',
+      run: async (arg) => {
+        const text = String(arg || '').trim()
+        if (!text) return '用法：/姿势库 侧坐｜/姿势库 抱 正面｜词可以叠：/姿势库 侧坐 双手'
+        const parts = text.split(/\s+/u)
+        const maybeAngle = parts.length > 1 ? parts[parts.length - 1] : ''
+        const isAngle = /^(正|正面|斜侧|侧|侧面|俯视|仰视|front|side|diag|high|low)$/iu.test(maybeAngle)
+        const keyword = (isAngle ? parts.slice(0, -1) : parts).join(' ')
+        const r = poseSearch(keyword, { angle: isAngle ? maybeAngle : '', limit: 12 })
+        return r.message
+      },
+    })
 
     api.command({
       name: '提示词',
@@ -175,6 +221,23 @@ export default {
           },
         }),
       ]
+      tools.push(
+        api.defineTool({
+          name: 'pose_lookup',
+          description:
+            '按关键词查姿势参考图库（1439 组白模姿势）：回「姿势名｜角度｜分类」。不好用文字描述的动作先查它，再把动作写成文字放进提示词——图库只给名字，不给图。',
+          properties: {
+            keyword: { type: 'string', description: '关键词，比如「侧坐」「跪」「抱」「前倾」；可以叠词' },
+            angle: { type: 'string', description: '可选：正面 / 斜侧 / 侧面 / 俯视 / 仰视' },
+            limit: { type: 'number', description: '最多几组，默认 8' },
+          },
+          required: ['keyword'],
+          execute: async ({ keyword, angle, limit }) => {
+            const r = poseSearch(keyword, { angle, limit: Number(limit) || 8 })
+            return { ok: r.ok, message: r.message }
+          },
+        }),
+      )
       return isOwner(chat) ? tools : tools
     })
 
@@ -187,6 +250,7 @@ export default {
         '不许自己手写或改写这个 prompt——七段骨架、配色、禁忌词都由 prompt_build 负责。',
         '对方没说要改画之前，不要复用上一轮的 prompt。',
         '画幅比例由对方定：说了「竖图/方图/16:9/手机壁纸」这类就把它填进 ratio；没说就按用途挑一档（全身立绘 2:3、头像 1:1、场景 3:2、壁纸 16:9），拿不准就问一句。比例表在 templates/画幅比例.md，也可以用 /提示词 比例 看。',
+        '动作不好用文字说清时（跪、趴、拧身、抱腿这类），先调 pose_lookup 按关键词查姿势名，再照着那个名字把动作写成文字：谁朝哪、手放哪、膝盖朝哪、重心在哪只脚。图库只给名字，别去找图。',
       ].join('')
     })
 
