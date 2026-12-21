@@ -1,0 +1,15 @@
+{
+  "id": "dated-chat-recall",
+  "name": "往日回忆",
+  "version": "1.0.0",
+  "description": "按日期回看聊天：可选把流水逐条持久化到主人指定的本地目录并只保留指定天数；被问「还记得昨天发生的所有事情吗」时翻真实记录，不再靠当前上下文猜。",
+  "category": "manage",
+  "tags": ["记忆", "日期", "回溯", "聊天记录"],
+  "platforms": ["qq"],
+  "author": "krismile-lin",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": ["filesystem", "plugin-internals"]
+}
