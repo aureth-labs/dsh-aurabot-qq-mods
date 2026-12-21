@@ -1,11 +1,89 @@
 // FFmpeg / FFprobe 适配层：只用参数数组 spawn（shell:false），固定显式 demuxer 与 file 协议白名单。
 
 import { spawn } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { accessSync, constants, readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import { newError, VideoVisionError, asVisionError } from './errors.mjs'
 import { demuxerMatches, formatOfContainer } from './formats.mjs'
 
 const HARD_OUTPUT_CAP = 4 * 1024 * 1024
+
+function executableFile(file, platform = process.platform) {
+  try {
+    if (!statSync(file).isFile()) return false
+    if (platform !== 'win32') accessSync(file, constants.X_OK)
+    return true
+  } catch { return false }
+}
+
+function findInTree(root, names, depth = 0, budget = { dirs: 80 }) {
+  if (depth > 4 || budget.dirs <= 0) return ''
+  let entries = []
+  try { entries = readdirSync(root, { withFileTypes: true }) } catch { return '' }
+  for (const entry of entries) {
+    if (budget.dirs-- <= 0) break
+    const full = join(root, entry.name)
+    if (entry.isFile() && names.includes(entry.name)) return full
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || budget.dirs <= 0) continue
+    const found = findInTree(join(root, entry.name), names, depth + 1, budget)
+    if (found) return found
+  }
+  return ''
+}
+
+/**
+ * 自动找 FFmpeg / FFprobe。这里只查看环境变量、PATH、Aurabot 常用固定位置和 Windows WinGet 包的安装目录；
+ * 不运行下载器、不读任何凭据、不遍历整个磁盘。用户显式填写的路径会优先于这些自动发现结果。
+ */
+export function discoverMediaExecutable(kind = 'ffmpeg', { env = process.env, platform = process.platform } = {}) {
+  const isProbe = kind === 'ffprobe'
+  const names = platform === 'win32'
+    ? [isProbe ? 'ffprobe.exe' : 'ffmpeg.exe']
+    : [isProbe ? 'ffprobe' : 'ffmpeg']
+  const explicit = env[isProbe ? 'FFPROBE_PATH' : 'FFMPEG_PATH']
+  if (explicit && executableFile(String(explicit).trim(), platform)) return String(explicit).trim()
+  const pathDirs = String(env.PATH || env.Path || '').split(platform === 'win32' ? ';' : ':').map((dir) => dir.trim().replace(/^"+|"+$/g, '')).filter(Boolean)
+  const common = platform === 'win32'
+    ? ['C:\\ffmpeg\\bin', 'C:\\Program Files\\ffmpeg\\bin', 'C:\\ProgramData\\chocolatey\\bin', 'C:\\Program Files\\WinGet\\Links']
+    : ['/usr/bin', '/usr/local/bin', '/opt/homebrew/bin', '/snap/bin']
+  for (const dir of [...pathDirs, ...common]) for (const name of names) {
+    const candidate = join(dir, name)
+    if (executableFile(candidate, platform)) return candidate
+  }
+  if (platform === 'win32') {
+    const wingetRoots = [
+      env.LOCALAPPDATA ? join(env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Packages') : '',
+      env.ProgramFiles ? join(env.ProgramFiles, 'WinGet', 'Packages') : '',
+    ].filter(Boolean)
+    for (const root of wingetRoots) {
+      let packages = []
+      try { packages = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory() && /ffmpeg/i.test(entry.name)) } catch { continue }
+      for (const pkg of packages) {
+        const found = findInTree(join(root, pkg.name), names, 0, { dirs: 80 })
+        if (found && executableFile(found, platform)) return found
+      }
+    }
+    if (env.USERPROFILE) {
+      const scoop = join(env.USERPROFILE, 'scoop', 'apps', 'ffmpeg', 'current', 'bin')
+      for (const name of names) {
+        const candidate = join(scoop, name)
+        if (executableFile(candidate, platform)) return candidate
+      }
+    }
+  }
+  return ''
+}
+
+/** 空值、命令占位名（ffmpeg/ffprobe）或找不到自动结果时，返回当前有效路径。 */
+export function resolveMediaToolPath(kind, configured, options = {}) {
+  const value = String(configured || '').trim()
+  const autoNames = kind === 'ffprobe' ? ['ffprobe', 'ffprobe.exe'] : ['ffmpeg', 'ffmpeg.exe']
+  if (value && !autoNames.includes(value.toLowerCase())) return value
+  if (value && executableFile(value, options.platform || process.platform)) return value
+  return discoverMediaExecutable(kind, options) || value
+}
 
 function commandPath(value) {
   const command = String(value ?? '').trim()

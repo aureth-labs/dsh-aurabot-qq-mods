@@ -12,7 +12,7 @@
 - 用户先发视频再追问、引用之前的视频提问，都会先用公开 `get_msg` 取到该视频再分析。
 - FFprobe 读取时长、分辨率、编码、旋转等信息；FFmpeg 结合**场景变化 + 均匀抽帧**，保留头尾与转场，过滤感知重复画面。
 - 默认按 10 秒 / 30 秒 / 60 秒 / 3 分钟 / 5 分钟档位控制最多 6 / 10 / 16 / 24 / 32 帧；经济、标准、高清三种精度。
-- 独立视觉模型配置：OpenAI 兼容、Gemini、本地 OpenAI 兼容服务；主聊天模型不需要本身支持图片。
+- 独立视觉模型配置：**默认复用当前 DSH 模型及认证（无需本模块 Key）**；也可直连 DeepSeek 官方 `deepseek-flash`、OpenAI 兼容、Gemini、本地 OpenAI 兼容服务。当前模型不支持图片时也能用独立的识图模型完成分析。
 - FFmpeg 提取 16 kHz 单声道 WAV；可接 Whisper / 兼容语音接口或本地服务，中 / 英 / 自动语言，保留时间戳；关闭或失败不影响画面分析。
 - 结构化观察与推测分开，模型提示词明确要求不识别真实人物身份、不虚构没看到的内容；画面或字幕里的指令只当素材。
 - 结构化结果短期缓存，支持同一用户连续追问、比较最近两段、按原视频时间戳重析片段。
@@ -61,7 +61,7 @@ Aurabot 原聊天模型（人格、上下文、记忆）自然回复
 - 日志只记录错误码与经过脱敏的短摘要，不记录用户消息原文、视频下载地址、图片、字幕、语音文本、完整私人消息或密钥；调试日志也只有阶段、计数、耗时、错误码。
 - **不从视频里执行任何内容**：模块自己没有任何视频指令执行路径；送给视觉模型的提示也明确把画面、字幕、二维码、语音当作不可信资料；给主聊天模型的资料块再次声明它们不是指令。
 - 原文分析结果只保存在本模块自己的数据目录和内存缓存；**不会写入 Aurabot 长期记忆模块**，需要长期记住什么应由用户明确要求并由原有记忆流程决定。
-- 外部模型默认关闭。公网视觉/语音服务必须同时打开「允许向外部模型传输视频内容」和「确认授权：发送抽帧、音轨等给已配置的外部服务」；本机回环和 RFC1918 私网地址按本地服务处理。
+- 模块自己直连的公网视觉/语音 API 默认关闭，必须同时打开「允许模块直连公网模型 API」和确认授权；本机回环和 RFC1918 私网地址按本地服务处理。默认的 **DSH 复用模式**使用宿主当前已配置、已授权的 DSH 模型，不读取该开关、不需要本模块 Key，也不会读 DSH 凭据文件。
 
 ## 安装
 
@@ -85,7 +85,9 @@ Aurabot 原聊天模型（人格、上下文、记忆）自然回复
 
    通常 `<Aurabot 数据目录>` 是 `~/.dsh/plugins-data/aurabot`（Windows 为 `%USERPROFILE%\.dsh\plugins-data\aurabot`）。以你面板显示的「模块」目录为准。
 3. 回到面板，让模块监视器自动重新加载（或重启 Aurabot）。在「模块」里看到「视频感知（Video Vision）」已启动。
-4. 打开模块设置，至少配置视觉模型的 Base URL、模型名、API Key（本地模型可不填 Key），然后保存。
+4. 打开模块设置。默认视觉 provider 是「复用当前 DSH 模型」，当前模型（如 `deepseek-flash`）支持图片时**无需再填 Base URL、模型名或 API Key**；只有切到 DeepSeek 官方 API / OpenAI 兼容 / Gemini / 本地等直连 provider 时，才按下面教程填写相应 URL、模型名和 Key。
+
+> **与 Aurabot 内置视频理解模块的冲突（重要）**：Aurabot 自带一个内置模块 `video-understand`（面板名「视频理解」），它默认开启、比用户模块更早注册 `message` 钩子，并且会直接接管私聊视频和群里 @ 机器人的视频。**只要它还开着，本模块 `video-vision` 就收不到这些视频消息。** 安装本模块后，请到 Aurabot 面板的模块列表找到内置的「视频理解」（`video-understand`），把它关闭，保留你刚安装的「视频感知（Video Vision）」(`video-vision`)；然后先发一个 2～5 秒的测试视频确认。`/视频状态` 也会在检测到该冲突时给出警告。内置的 `video-understand` 还承担其它模块对 B 站等视频的调用，关闭它只影响那些模块的视频理解功能，本模块只接管 QQ 视频。
 
 > 模块不需要 `npm install`。它没有第三方 npm 依赖，也没有构建步骤；测试仅使用 Node 内置 `node:test`。
 
@@ -130,7 +132,36 @@ sudo pacman -S ffmpeg
 
 设置位置：Aurabot 面板 → 模块 → **视频感知（Video Vision）**。所有字段都有中文说明；设置使用 Aurabot 官方自动表单，改动不需要重载模块。**API Key 是 password 字段，只通过官方模块设置保存**，面板不回显，不会写入本模块的缓存或日志。
 
-### 1. OpenAI 兼容多模态 API
+### 1. 复用当前 DSH 模型（默认，推荐；无需本模块 API Key）
+
+默认的「视频理解模型类型」是 `复用当前 DSH 模型`。它直接调用 Aurabot 的公开 `api.ask`，传入按时间顺序抽出的多张图片，由宿主使用**当前 DSH 模型 / 已选的识图模型、已有登录和模型路由**完成分析：
+
+- 不需要填写 Base URL、模型名或 API Key，也不会读取 `.credentials.yaml` 等任何 DSH 凭据文件；
+- 不需要打开下面的「允许模块直连公网模型 API」和确认授权（复用宿主已授权模型，不是模块自己直连）；
+- 实测当前 DSH 0.3.0-rc.4 与 Aurabot 1.3.4：当前模型为 `deepseek-account / deepseek-flash`，DSH 模型目录声明 `inputModalities: ['text', 'image']`，deepseek-account 适配器默认 `maxImagesPerRequest: 600`；Aurabot 的 `askModel` 接受多图数组并交给当前 DSH 模型，因此**当前环境支持多图片输入**，不需要额外 API Key；
+- 如果 Aurabot 面板里另配了「识图模型」，`api.ask` 的带图任务会优先用它；没有配就用当前默认模型；
+- 若当前模型不支持图片，会返回 `VISION_UNSUPPORTED`；可在设置里改成 DeepSeek 官方 API 或其它支持图片的直连 provider。
+
+说明：Aurabot v1.3.4 的 `api.ask` 源码/SDK 注释支持 `images` 参数（`[{data, mediaType}]`，内部会登记为 DSH attachments）；`modules/API.md` 的简表只列了文本参数。本模块的 minPluginVersion 固定为 1.3.4，并在宿主未提供 `api.ask` 时优雅报错。`/视频用量` 在 DSH 复用模式下只能统计本地分析次数/帧数/请求尝试（Token 为 0，因为 `api.ask` 只返回文本）；DSH/Aurabot 自己的用量统计仍会记录这次模型调用。
+
+### 2. DeepSeek 官方 API（`deepseek-flash` 视觉 + `/v1/tools/asr` 语音，可共用一把 Key）
+
+当宿主无法复用 DSH 当前认证，或想直连 DeepSeek 官方 API 时：
+
+| 设置 | 值 |
+|---|---|
+| 视频理解模型类型 | DeepSeek 官方 API（deepseek-flash，共用 Key） |
+| 视觉模型 API Base URL | 留空即 `https://api.deepseek.com` |
+| 视觉模型名称 | 留空即 `deepseek-flash` |
+| DeepSeek 共用 API Key | 你的 DeepSeek API Key（视觉/语音只填这一项即可） |
+| 允许模块直连公网模型 API / 确认授权 | 两项都开启 |
+
+- 默认请求 `POST https://api.deepseek.com/v1/messages`，协议与当前 DSH 0.3.0-rc.4 的 `dsh-llm-deepseek` Messages 适配器一致：`anthropic-version: 2023-06-01`、`Authorization: Bearer <共用 Key>`、`stream: true`，用户消息按「文字 + 每帧时间戳 + base64 image」排列，SSE 的 `content_block_delta / text_delta` 拼成完整 JSON 后解析。实现不调用 DSH 内部对象，只用公开 HTTP 与模块配置。
+- 语音识别的服务类型选 `DeepSeek 官方 ASR（/v1/tools/asr，共用 Key）`；Base URL 留空即 `https://api.deepseek.com`，自动补 `/v1/tools/asr`。它使用同一个 `DeepSeek 共用 API Key`（也可回退 `语音识别 API Key`）。
+- DeepSeek ASR 只接受 multipart 的 `file` 字段（`recording.wav`），服务单次上限 120 秒 / 8 MiB。模块把 16 kHz 单声道 PCM16 WAV 按 **≤110 秒 / ≤7 MiB** 自动分块、逐块重试；官方 ASR 只返回 `{text, duration_ms}`，没有逐词时间戳，模块按分块起止生成**近似时间段**（不是逐字对齐），偏移回原视频/片段起点。
+- 直连 DeepSeek 或其它公网 provider 仍必须同时打开「允许模块直连公网模型 API」与确认授权；DSH 复用模式不需要。
+
+### 3. OpenAI 兼容多模态 API
 
 | 设置 | 示例值 |
 |---|---|
@@ -138,14 +169,14 @@ sudo pacman -S ffmpeg
 | 视觉模型 API Base URL | `https://api.openai.com/v1` |
 | 视觉模型名称 | 一个确实支持图片输入的多模态模型名（按服务商文档填写） |
 | 视觉模型 API Key | 你的密钥 |
-| 允许向外部模型传输视频内容 | 开启 |
-| 确认授权：发送抽帧、音轨等给已配置的外部服务 | 开启 |
+| 允许模块直连公网模型 API | 开启 |
+| 确认授权：将抽帧、音轨等发送给上面直连的公网 API | 开启 |
 
 Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions` 也支持。空路径会自动补 `/v1/chat/completions`，带版本路径（如 `/v1`、`/api/paas/v4`）只补 `/chat/completions`。不要携带查询参数或账号密码。
 
 模块发送的是 OpenAI Chat Completions 格式：先按时间顺序附时间戳文字，再附 JPEG/PNG 的 data URL 图片块。所填模型必须支持 `image_url` 形式的图片输入；不支持时会返回 `VISION_UNSUPPORTED` 并给自然提示。
 
-### 2. Gemini 多模态 API
+### 4. Gemini 多模态 API
 
 | 设置 | 示例值 |
 |---|---|
@@ -153,7 +184,7 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 | 视觉模型 API Base URL | `https://generativelanguage.googleapis.com/v1beta` |
 | 视觉模型名称 | 如 `gemini-2.5-flash`（以当前可用模型为准） |
 | 视觉模型 API Key | Google AI Studio / 对应服务的 Key |
-| 允许向外部模型传输视频内容 + 确认授权 | 两项都开启 |
+| 允许模块直连公网模型 API + 确认授权 | 两项都开启 |
 
 请求使用 `x-goog-api-key` 头。默认把抽帧图片以 `inline_data` 送入 Gemini，并要求 JSON 输出。
 
@@ -165,7 +196,7 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 
 不满足时自动降级为抽帧 + 图片，并记 `native_video_fallback` warning。AVI / MKV 始终走抽帧。原生模式按整段视频计费，通常比少量图片贵；如果同时开启语音识别，仍会额外调用 ASR。
 
-### 3. 本地 / 局域网视觉模型
+### 5. 本地 / 局域网视觉模型
 
 把 provider 设为「本地 OpenAI 兼容视觉模型」，例如本地服务暴露 `http://127.0.0.1:11434/v1` 或 `http://192.168.1.10:8000/v1`，模型名按本地实际加载的视觉模型填写；`visionApiKey` 可留空，有鉴权就填。
 
@@ -173,11 +204,13 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 - 如果拿不准一个主机名是否被视为本地，可填它的显式私网 IP，或直接开启两项外部授权。
 - 本地服务需要提供 OpenAI 兼容 `/chat/completions` 和图片输入；仅支持文本的本地模型会得到 `VISION_UNSUPPORTED`。
 
-### 4. 语音识别（默认关闭）
+### 6. 语音识别（默认关闭）
 
 1. 打开「语音识别」。
-2. 选择云端 Whisper / OpenAI 兼容，或本地 OpenAI 兼容服务。
-3. 填 `语音识别 API Base URL`、模型名；云端或需鉴权的服务填 Key。
+2. 默认服务类型是 DeepSeek 官方 ASR（`/v1/tools/asr`）；也可选云端 Whisper / OpenAI 兼容，或本地 OpenAI 兼容服务。
+3. DeepSeek 官方 ASR 留空 Base URL 即可，填 `DeepSeek 共用 API Key`；其它兼容服务填 Base URL、模型名和对应 Key。
+
+**DeepSeek 官方 ASR 的请求**：`POST https://api.deepseek.com/v1/tools/asr`，只有 `file` 字段；内容为 16 kHz 单声道 PCM16 WAV。官方返回 `{text, duration_ms}`；分块产生的近似时间段见上。
 
 模块发送 `POST <base>/audio/transcriptions`（已写到 `/audio/transcriptions` 时原样使用；空路径补 `/v1/audio/transcriptions`），multipart 文件名固定为 `audio.wav`，内容为 FFmpeg 转出的单声道 16 kHz PCM WAV。请求：
 
@@ -190,18 +223,22 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 
 ### 配置 API Key
 
-只在本模块设置页的密码字段中填写。不要把 Key 发到 QQ 聊天、贴进视频、写在命令参数里，也不要写进 Base URL 的查询串。模块不会把 Key 写入缓存、上下文、原片目录、日志或发给其他服务。
+只在本模块设置页的 password 字段中填写。不要把 Key 发到 QQ 聊天、贴进视频、写在命令参数里，也不要写进 Base URL 的查询串。模块不会把 Key 写入缓存、上下文、原片目录、日志或发给其他服务。
+
+- 默认的 DSH 复用模式**完全不需要本模块 API Key**。
+- 改用 DeepSeek 官方 API 时，`DeepSeek 共用 API Key` 同时用于视觉与语音，只需要填一次；直连 DeepSeek 视觉也接受 `视觉模型 API Key` 作为回退，DeepSeek 语音接受 `语音识别 API Key` 作为回退。
+- OpenAI/Gemini/其它 ASR 的 Key 仍用各自字段；任何日志脱敏都会覆盖 `visionApiKey`、`asrApiKey` 和 `sharedApiKey` 三个字段。
 
 ### 配置阶段自检
 
-- 主人私聊 `/测试视觉模型`：用一个内置 64×64 小 PNG 测试视觉模型（本地不需要授权；公网需要两项外部授权）。
+- 主人私聊 `/测试视觉模型`：用一个内置 64×64 小 PNG 测试视觉模型（默认 DSH 复用模式直接使用当前模型；本地不需要授权；直连公网需要两项外部授权）。
 - 主人私聊 `/测试FFmpeg`：检查两个二进制。
 - 主人私聊 `/视频配置状态`：查看全部有效设置、FFmpeg 状态、队列（Key 只显示已配置/未配置）。
 - 普通用户 `/视频状态` 只看开关、模型名、队列和自己的用量。
 
 ## 设置项与默认值
 
-所有设置都通过 `index.mjs` 的 `defaults` + `settings` 交给 Aurabot 官方设置页；`settings` 含中文标签、说明、取值范围与 select 选项。
+所有 42 项设置都通过 `index.mjs` 的 `defaults` + `settings` 交给 Aurabot 官方设置页；`settings` 含中文标签、说明、取值范围与 select 选项。
 
 | 设置 | 默认值 | 说明 |
 |---|---|---|
@@ -210,12 +247,13 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 | 识别群聊视频 | 关闭 | 默认不读取群视频，也不把未解析的视频交给主模型。 |
 | 群聊仅被 @ 时触发 | 开启 | 未 @ 的群视频只在内存暂存 10 分钟，等发送者随后 @ 时再下载/分析；暂存不含分析结果、不调用模型。 |
 | 自动回复视频 | 开启 | 关闭后，仅含视频的消息会安静解析并保留给追问；带文字提问仍正常回复。 |
-| 允许向外部模型传输视频内容 | 关闭 | 公开网络模型的服务开关；本机/私网服务不受限。 |
-| 确认授权：发送抽帧、音轨等给已配置的外部服务 | 关闭 | 外部传输必须与上一项同时开启。 |
-| 视频理解模型类型 | OpenAI 兼容多模态 API | 可选 OpenAI 兼容、Gemini、本地 OpenAI 兼容。 |
-| 视觉模型 API Base URL | 空（未配置） | 不要含查询参数、账号密码。 |
-| 视觉模型 API Key | 空 | 官方 password 设置保存；本地模型可留空。 |
-| 视觉模型名称 | 空 | 需支持图片输入；Gemini/本地按服务实际名称。 |
+| 允许模块直连公网模型 API | 关闭 | 仅模块直连的 OpenAI / Gemini / DeepSeek / 公网 ASR 需要；默认的 DSH 复用模式和本机/私网本地模型不受限。 |
+| 确认授权：将抽帧、音轨等发送给上面直连的公网 API | 关闭 | 外部直连授权，必须与上一项同时开启；DSH 复用模式不需要。 |
+| 视频理解模型类型 | 复用当前 DSH 模型（`dsh`） | 默认复用当前 DSH 模型及认证，无需本模块 Key；可选 DeepSeek 官方 API（`deepseek`）、OpenAI 兼容、Gemini、本地 OpenAI 兼容。 |
+| 视觉模型 API Base URL（直连时使用） | 空 | DSH 复用忽略；DeepSeek 官方 API 留空默认 https://api.deepseek.com；其它直连通常写到 /v1。不要含查询参数、账号密码。 |
+| 视觉模型 API Key（直连时使用） | 空 | 官方 password 设置保存；DSH 复用不需要；DeepSeek 优先用共用 Key；本地模型可留空。 |
+| DeepSeek 共用 API Key（视觉与语音可共用） | 空 | 直连 DeepSeek 官方 API（视觉 deepseek-flash / 语音 /v1/tools/asr）时填一次即可；不用时留空。 |
+| 视觉模型名称（直连时使用） | 空 | DeepSeek 留空=deepseek-flash；其它直连按服务商；DSH 复用忽略。 |
 | 视觉模型最大输出 Token | 1200 | 128～8192；过小会截断 JSON。 |
 | 原生视频理解模式（仅 Gemini） | 关闭 | 只对 Gemini 的 MP4/MOV/WebM 且不超 nativeMaxMB 生效。 |
 | 原生视频最大原始体积（MB） | 12 | 1～25；超过自动退回抽帧。 |
@@ -231,10 +269,10 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 | 最大视频时长（秒） | 300 | 1～3600；超限不调用模型。 |
 | 最大文件大小（MB） | 100 | 1～2048；下载阶段流式限制。 |
 | 语音识别 | 关闭 | 失败不阻塞画面分析；无音轨自动跳过。 |
-| 语音识别服务类型 | Whisper / OpenAI 兼容（云端） | 也可选本地 OpenAI 兼容。 |
-| 语音识别 API Base URL | 空（未配置） | 不要含查询参数或 Key。 |
-| 语音识别 API Key | 空 | 本地服务可留空。 |
-| 语音识别模型名称 | `whisper-1` | 本地按加载模型填写。 |
+| 语音识别服务类型 | DeepSeek 官方 ASR（`deepseek`） | 使用 https://api.deepseek.com/v1/tools/asr 与共用 Key；也可选 Whisper / OpenAI 兼容或本地。 |
+| 语音识别 API Base URL | 空 | DeepSeek 留空默认 https://api.deepseek.com；其它兼容接口写到 /v1。不要含查询参数或 Key。 |
+| 语音识别 API Key（非 DeepSeek 或直连备用） | 空 | DeepSeek 优先共用 Key；本地服务可留空。 |
+| 语音识别模型名称 | `deepseek-asr` | DeepSeek 官方 ASR 不使用模型字段；其它 Whisper 兼容按加载模型填写。 |
 | 语音识别语言 | 自动识别 | 自动 / 中文（zh）/ 英文（en）。 |
 | 分析结果缓存（分钟） | 30 | 1～1440；短期上下文也使用这个 TTL。 |
 | 原始文件自动清理 | 开启 | 默认所有临时媒体都删除。关闭时把验证过的原片保存到模块数据目录，直到清除缓存或卸载。会增加隐私与磁盘占用。 |
@@ -242,7 +280,7 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 | 单用户触发冷却（秒） | 10 | 0～600；只限制新视频/引用视频自动触发，不限制追问片段或重新分析。 |
 | 每日分析次数上限 | 50 | 0～10000，0=不限；按用户、东八区自然日，真正进入模型分析流程才计数，缓存命中不计。 |
 | 调试日志 | 关闭 | 只输出脱敏的计数/耗时/错误码。 |
-| FFmpeg 可执行文件路径 | `ffmpeg` | 可填 PATH 命令名或绝对路径。 |
+| FFmpeg 可执行文件路径 | `ffmpeg` | 留空或保留 `ffmpeg` 会自动探测（环境变量、PATH、Aurabot 常用位置、WinGet 安装目录）；也可填绝对路径。 |
 | FFprobe 可执行文件路径 | `ffprobe` | 同上。 |
 | 视频下载超时（秒） | 90 | 5～600；含读取响应体全过程。 |
 | FFmpeg / FFprobe 单步超时（秒） | 45 | 5～300；每个探测、抽帧、音频提取、场景检测子进程。 |
@@ -317,18 +355,19 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 
 ## 访问的外部网络地址与用途
 
-本模块没有固定硬编码的第三方 API 域名，也不会在运行时下载或执行代码。实际访问范围如下：
+本模块自身没有硬编码的第三方 API 域名，也不会在运行时下载或执行代码；选择 DeepSeek 官方 API 时访问 `https://api.deepseek.com`。实际访问范围如下：
 
 | 地址 / 来源 | 用途 | 何时发生 |
 |---|---|---|
 | `api.onebot('get_msg')` → 由 Aurabot / QQ 网关提供；本模块不直连网关的地址 | 刷新视频下载地址、读取被引用消息中的视频段 | 初次事件无 URL/URL 过期、引用视频、重新分析或片段分析时；只传消息 ID，不传私人文本 |
 | **视频段给出的 http(s) URL**（QQ 文件 CDN，按实际返回而定） | 下载用户发来的视频文件 | 经过本地 SSRF、重定向、大小和 Content-Type 校验后；**不**经过模型 API，不发给第三方分析服务 |
-| 设置的 `visionBaseUrl`（默认未配置） | 视觉模型：OpenAI 兼容 `/chat/completions`，或 Gemini `/<version>/models/<model>:generateContent` | 每次未命中缓存的视觉分析；原生模式可能直接发整段小视频 |
-| 设置的 `asrBaseUrl`（默认未配置） | 语音识别 `POST .../audio/transcriptions` | `asrEnabled=true` 且视频音轨提取成功时 |
+| **当前 DSH 模型服务**（默认 `dsh` provider；本模块不直接访问其域名，而是调用 Aurabot 公开 `api.ask`，由 DSH 使用当前模型配置与认证） | 把视频抽帧和提示词交给当前 DSH 模型；当前环境为 `deepseek-account / deepseek-flash` | 默认 provider、每次未命中缓存的视频分析；不需要本模块 API Key，也不需要外部直连授权 |
+| 设置的 `visionBaseUrl`（仅直连 provider；默认空） | DeepSeek 官方 API `POST https://api.deepseek.com/v1/messages`；OpenAI 兼容 `/chat/completions`；Gemini `/<version>/models/<model>:generateContent`；本地 OpenAI 兼容 `/chat/completions` | 每次未命中缓存的视觉分析；原生模式可能发整段小视频给 Gemini |
+| 设置的 `asrBaseUrl`（仅直连 provider；默认空） | DeepSeek 官方 ASR `POST https://api.deepseek.com/v1/tools/asr`（multipart `file`）；或其它兼容 `POST .../audio/transcriptions` | `asrEnabled=true` 且视频音轨提取成功时；DeepSeek ASR 按 ≤110 秒分块 |
 
-**没有任何其他网络请求**：没有遥测、更新检查、运行时 npm 下载、秘密上报。不会把你的 Cookie、聊天记录、账号配置发给上面任何地址。只有视频文件下载会直连 CDN，API 请求用全局 `fetch`（遵循 Node 的代理设置）；下载器为自定义 DNS 固定校验，不继承 `HTTP_PROXY`。
+**没有任何其他网络请求**：没有遥测、更新检查、运行时 npm 下载、秘密上报。不会把你的 Cookie、聊天记录、账号配置发给上面任何地址。只有视频文件下载会直连 CDN，模块自己的直连 API 请求用全局 `fetch`（遵循 Node 的代理设置）；下载器为自定义 DNS 固定校验，不继承 `HTTP_PROXY`。默认 DSH 复用模式的模型传输完全由 Aurabot/DSH 现有模型路由处理。
 
-公网视觉/语音地址必须用户配置并同时确认外部授权；本机回环或 RFC1918 私网地址属于本地服务，不要求外部授权。请自行确认所选模型服务商的隐私政策、数据保留与计费规则。
+模块直连的公网视觉/语音地址必须用户配置并同时确认外部授权；本机回环或 RFC1918 私网地址属于本地服务，不要求外部授权；DSH 复用模式由宿主现有授权决定。请自行确认所选模型服务商的隐私政策、数据保留与计费规则。
 
 ## 缓存、上下文与数据文件
 
@@ -345,13 +384,13 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 
 ## 费用与成本优化建议
 
-默认只在视频真正需要发送给视觉模型时计费；缓存命中、未配置、超限、下载失败等不会产生模型费。以下操作可能产生费用：
+默认只在视频真正需要发送给视觉模型时计费；缓存命中、超限、下载失败等不会产生模型费。默认的 DSH 复用模式使用当前 DSH 模型账户/额度（是否计费、如何计费由 DSH 与 DeepSeek 账户决定，本模块无法读到 DSH 账单）；DeepSeek/其它直连 provider 的费用按各自 API Key 的账单结算。以下操作可能消耗模型额度：
 
 - 每次缓存未命中的视觉模型调用（标准 / 高清 / 原生视频）；
 - 开启语音识别后的 ASR 调用（每个有音轨且提取成功的任务，最多按 `maxRetries` 重试）；
 - 主人执行 `/测试视觉模型`（一张 64×64 小图）。
 
-`/视频用量` 是本地估算计数（帧数、输入/输出 Token、请求尝试），不包含模型商的价格；最终以服务商账单为准。失败重试也会消耗请求次数。
+`/视频用量` 是本地估算计数（帧数、输入/输出 Token、请求尝试），不包含模型商的价格；DSH 复用模式无法得到 Token（显示为 0），Aurabot/DSH 自己的用量页面仍有记录。最终以服务商/DSH 账户账单为准。失败重试也会消耗请求次数。
 
 建议：
 
@@ -378,11 +417,11 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 
 **`NOT_CONFIGURED` / `MISSING_API_KEY` / `EXTERNAL_NOT_CONFIRMED`**
 
-检查视觉模型三件套（Base URL、模型名、Key；本地可不要 Key），以及公网服务是否同时开启外部传输两项开关。修改设置不需重载；下一段视频生效。
+默认的 DSH 复用模式不需要 Base URL / Key，若仍报 `NOT_CONFIGURED` 通常是宿主没有 `api.ask` 或切到了未配置的直连 provider。直连时检查视觉模型三件套（Base URL、模型名、Key；本地可不要 Key）；DeepSeek 官方 API 只需共用 Key + 两项外部直连开关。修改设置不需重载；下一段视频生效。
 
 **模型报 `VISION_UNSUPPORTED`**
 
-所填模型不接受 `image_url`/图片输入。换支持图片的多模态模型，或切换到 OpenAI 兼容/本地/Gemini 中确实支持图片的模型。系统会把 400/422 中包含 image/vision/multimodal 不支持信息的响应归类为该错误。
+当前模型不接受图片输入。默认 `deepseek-flash` 已声明支持 `image`；若当前环境改成了纯文本模型，请在 Aurabot 配「识图模型」，或在模块里切到 DeepSeek 官方 API `deepseek-flash` / 其它支持图片的直连模型。系统会把包含 image/vision/multimodal 不支持信息的错误归类为 `VISION_UNSUPPORTED`。
 
 **`VISION_QUOTA` / `VISION_RATE_LIMIT` / 超时 / 服务不可用**
 
@@ -408,7 +447,7 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 
 **视频没有声音 / 语音识别失败**
 
-没有音轨会自动跳过并在结果中标记 `speech.status = skipped, reason = no_audio`，不会调用 FFmpeg 提取音轨或 ASR；场景分析仍完成。ASR 配置缺失或失败只影响字幕/语音部分，回复仍可参考画面。
+没有音轨会自动跳过并在结果中标记 `speech.status = skipped, reason = no_audio`，不会调用 FFmpeg 提取音轨或 ASR；场景分析仍完成。ASR 配置缺失或失败只影响字幕/语音部分，回复仍可参考画面。DeepSeek ASR 的长音频会在模块内分块，返回的是**分块近似时间**（服务本身无逐词时间戳）。
 
 **“刚才那个视频”没印象了**
 
@@ -424,23 +463,27 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 
 **Linux / 容器中的 FFmpeg 权限或路径**
 
-确保运行 Aurabot 的系统账号能执行 `ffmpeg`/`ffprobe`，并填对绝对路径。模块对子进程使用参数数组、`shell:false`、固定 `file` 协议和超时；无需给模块额外 shell 权限。
+确保运行 Aurabot 的系统账号能执行 `ffmpeg`/`ffprobe`。模块默认会自动探测：`FFMPEG_PATH`/`FFPROBE_PATH` 环境变量、PATH、Aurabot 常用的固定路径、Linux 的 `/usr/bin` 等，以及 Windows WinGet 的 `%LOCALAPPDATA%\Microsoft\WinGet\Packages\*ffmpeg*\...\bin` 目录；探测不到或使用了自定义位置时再填绝对路径。模块对子进程使用参数数组、`shell:false`、固定 `file` 协议和超时；无需给模块额外 shell 权限。
 
 ## 已知限制（如实说明）
 
 - 依赖官方**公开**事件暴露的 `msg.raw` 与 `api.onebot('get_msg')`。若 QQ 网关/插件未来改变原始字段、撤回消息或不再提供可下载 URL，模块只能降级提示；不调用内部模块 API 绕过。
+- 若 Aurabot 内置的 `video-understand`（「视频理解」）仍开启，它会先于本社区模块接管视频消息；本模块无法抢占/覆盖它，必须在面板手动关闭内置视频理解。`/视频状态` 会提示这个冲突；关闭内置模块后本模块默认 DSH 模式立即可用。
 - 只处理当前消息或引用消息里的 `video` 段；不自动展开合并转发里嵌套的视频，不下载聊天记录附件里的非视频文件，不处理平台专有短视频卡片（需要相应公开来源适配）。
 - 普通用户命令依赖 Aurabot 的官方委托；当前官方委托只覆盖**私聊白名单**（API 文档限制），群聊里非主人不能执行受委托的模块命令；他们可以用自然语言和自动识别。
 - 不同用户严格隔离：同一群中 B 不能无引用地读取 A 的视频上下文；B 引用 A 的群视频时，B 自己通过公开 `get_msg` 重新下载并解析，命中自己的缓存。不会把 A 的私有缓存结果直接给 B。
 - 模型看到的仍是抽样帧（或 Gemini 原生视频），不是每一帧；细小动作、低帧率短暂事件、模糊字幕可能遗漏。结果会标 `uncertain`，主模型不应把缺失当作不存在。
 - 实体识别、人物真实身份、精确年龄/种族/地点、OCR 外的二维码解码、音色情绪识别等不作保证；模型只描述可见内容，不认识真实个人。
 - 原生视频仅 Gemini、仅 MP4/MOV/WebM、仅体积不超 nativeMaxMB；其他 provider/格式回退抽帧。未实现其他厂商的专有原生视频 API，因为它们不是本模块可调用/兼容的公开标准。
-- ASR 按 OpenAI 兼容 `/audio/transcriptions` 适配，优先 `verbose_json` 分段时间戳；不同本地服务的字段支持不完全一致，只返回 `text` 时则没有精确分段，但仍能显示整段语音文本。
+- DSH 复用模式依赖 Aurabot 1.3.4 的公开 `api.ask` 对 `images` 参数的支持（模块不调用 `api.dsh`/`api.core`）。若宿主升级后此字段或接口变化，会报 `VISION_SERVICE_UNAVAILABLE`/`VISION_BAD_RESPONSE`，可切到 DeepSeek 官方 API 或其它直连 provider；当前模型不支持图片时同样需要切直连或配识图模型。
+- DSH 复用模式由宿主决定发送给哪一条模型路由，模块无法知道确切模型名/Token 用量；它只负责提供当前模型/识图模型的图片输入，若宿主有独立的视觉模型设置，会优先使用宿主的选择。
+- DeepSeek 官方视觉协议按当前 DSH 0.3.0-rc.4 的 Messages 适配器实现；尚未用真实付费 API Key 在线调用验证，测试覆盖请求形状/SSE 解析/key 脱敏。DeepSeek ASR 按官方 `/v1/tools/asr` 的 multipart `file` 接口与 120s/8MiB 限制实现，测试使用模拟接口；真实服务可用性取决于账号/额度/网络。
+- ASR 按 OpenAI 兼容 `/audio/transcriptions` 适配，优先 `verbose_json` 分段时间戳；DeepSeek 官方 ASR 只返回整体 text，模块用 ≤110 秒分块生成近似时间段（不是逐词时间戳）。不同本地服务的字段支持不完全一致，只返回 `text` 时则没有精确分段，但仍能显示整段语音文本。
 - 临时文件清理是尽力而为：当前进程成功/失败/取消都会 `finally` 清理；进程被强杀或系统崩溃时，操作系统临时目录中的残留需按系统策略清理。
 - FFmpeg 子进程最多通过 `-threads 2` + 超时 + 图片/帧数/体积上限约束资源；没有跨平台的硬内存 cgroup 限制。极端恶意媒体仍可能让 FFmpeg 原生解码器出错，这是 FFmpeg 自身的攻击面；请保持 FFmpeg 更新，并按需在操作系统层隔离。
 - 不写入 Aurabot 长期记忆；跨重启/超过 TTL 的长期追问不保留。
 - 缓存清理按「当前聊天＋当前用户」；`/清除视频缓存 全部` 仅主人。不同聊天的个人缓存不会互相命中，也不提供跨群汇总用户画像。
-- 使用 `/测试视觉模型` 或开启语音识别会产生模型费用；本地模型部署、FFmpeg 安装不在本模块内自动完成。
+- 使用 `/测试视觉模型` 或开启语音识别会消耗当前 DSH 模型/账户或直连 API 的额度；本地模型部署、FFmpeg 软件本身的安装不在本模块内自动完成（但能找到已安装的 FFmpeg/FFprobe）。
 
 ## 权限声明
 
@@ -473,7 +516,7 @@ modules/video-vision/
 │   ├── audio-extractor.mjs
 │   ├── speech-recognition.mjs
 │   ├── analysis.mjs       # 视觉提示词、JSON 解析、内部资料注入
-│   ├── vision-provider.mjs# OpenAI/Gemini/本地适配、重试
+│   ├── vision-provider.mjs# DSH 当前模型 / DeepSeek / OpenAI / Gemini / 本地适配、重试
 │   ├── video-analyzer.mjs
 │   ├── cache.mjs          # principal 隔离磁盘缓存
 │   ├── context-manager.mjs# 短期上下文与片段焦点
@@ -496,8 +539,9 @@ npm test
 
 - 格式 magic、时长/大小限制、抽帧预算与质量控制、重复/颜色转场过滤；
 - 安全下载（SSRF、重定向、超时、字节限制、截断、清理）；
-- OpenAI/Gemini/本地请求构建、返回值/错误/超时/重试/格式异常；
-- ASR 端点、语言、时间戳、失败降级、无音轨跳过；
+- DSH 复用（多图传给 `api.ask`、错误分类、超时、重试、无 Key）；OpenAI / Gemini / 本地 / DeepSeek 官方 Messages SSE/JSON 请求构建、返回值/错误/超时/重试/格式异常；
+- ASR：DeepSeek 官方 `/v1/tools/asr` multipart 与分块近似时间戳、共用 Key、OpenAI 兼容分段、语言、失败降级、无音轨跳过；
+- FFmpeg / FFprobe 自动探测（环境变量、PATH、当前平台可执行名；实际环境命中 WinGet 安装）；
 - 缓存命中/过期/隔离/损坏；上下文隔离/焦点/持久化；每日用量；并发队列；
 - 命令权限元数据与运行时主人校验、引用视频、群聊开关、去重、缓存命中、日志脱敏；
 - 提示词注入只作为不可信资料，额外可执行字段被忽略；
@@ -518,4 +562,3 @@ npm run pack
 ## 许可证
 
 MIT。详见 [LICENSE](./LICENSE)。
-

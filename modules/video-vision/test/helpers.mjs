@@ -21,7 +21,7 @@ export function jsonResponse(value, { status = 200, headers = {} } = {}) {
   })
 }
 
-export function makeFakeApi({ initialSettings = {}, ownerUserId = '1', onebot = async () => null } = {}) {
+export function makeFakeApi({ initialSettings = {}, ownerUserId = '1', onebot = async () => null, ask = null } = {}) {
   const dir = makeTemp('vv-api-')
   let settings = normalizeSettings({
     ...DEFAULT_SETTINGS,
@@ -49,6 +49,7 @@ export function makeFakeApi({ initialSettings = {}, ownerUserId = '1', onebot = 
     },
     isOwner: (userId) => String(userId) === String(ownerUserId),
     reply: async (msg, text) => { replies.push({ msg, text }); return true },
+    ask: ask || (async () => 'OK'),
     onebot: async (action, params, options) => onebot(action, params, options),
     command: (def) => { commands.push(def); return () => {} },
   }
@@ -159,4 +160,3 @@ export function listFiles(dir) {
 export function sizeOf(path) {
   try { return statSync(path).size } catch { return 0 }
 }
-

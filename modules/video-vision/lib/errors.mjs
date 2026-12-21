@@ -101,7 +101,7 @@ export function redactSensitive(input, secrets = [], maxLength = 420) {
 }
 
 export function adminDetailOf(error, settings = {}) {
-  const secrets = [settings.visionApiKey, settings.asrApiKey].filter(Boolean)
+  const secrets = [settings.visionApiKey, settings.asrApiKey, settings.sharedApiKey].filter(Boolean)
   if (error instanceof VideoVisionError) {
     return redactSensitive(`${error.code}: ${error.adminDetail || error.message}`, secrets)
   }

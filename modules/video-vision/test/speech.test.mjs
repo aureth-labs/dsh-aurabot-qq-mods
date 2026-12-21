@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DEFAULT_SETTINGS, normalizeSettings } from '../lib/config.mjs'
 import {
   buildTranscriptionUrl, preflightSpeech, normalizeSpeechSegments, parseSpeechResponse, transcribeAudio,
+  buildDeepSeekAsrUrl, splitPcmWavChunks, parseWavBuffer, speechApiKey, DEEPSEEK_ASR_DEFAULT_BASE,
 } from '../lib/speech-recognition.mjs'
 import { extractSpeechTrack } from '../lib/audio-extractor.mjs'
 import { jsonResponse, makeTemp, cleanup, fakeVideoMeta } from './helpers.mjs'
@@ -13,6 +14,18 @@ const asrSettings = (patch = {}) => normalizeSettings({
   ...DEFAULT_SETTINGS, asrEnabled: true, asrProvider: 'local', asrBaseUrl: 'http://127.0.0.1:8000/v1',
   asrApiKey: '', asrModel: 'whisper-local', asrLanguage: 'auto', maxRetries: 0, ...patch,
 })
+
+function makePcmWav(seconds, { sampleRate = 16000, channels = 1, bits = 16, fill = 0x11 } = {}) {
+  const blockAlign = channels * (bits / 8)
+  const data = Buffer.alloc(Math.round(seconds * sampleRate) * blockAlign, fill)
+  const header = Buffer.alloc(44)
+  header.write('RIFF', 0, 'ascii'); header.writeUInt32LE(36 + data.length, 4); header.write('WAVE', 8, 'ascii')
+  header.write('fmt ', 12, 'ascii'); header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20)
+  header.writeUInt16LE(channels, 22); header.writeUInt32LE(sampleRate, 24)
+  header.writeUInt32LE(sampleRate * blockAlign, 28); header.writeUInt16LE(blockAlign, 32); header.writeUInt16LE(bits, 34)
+  header.write('data', 36, 'ascii'); header.writeUInt32LE(data.length, 40)
+  return Buffer.concat([header, data])
+}
 
 test('ASR 端点：Base URL 规范补全 /audio/transcriptions，不把 key 放进 URL', () => {
   assert.equal(buildTranscriptionUrl('https://api.openai.com/v1'), 'https://api.openai.com/v1/audio/transcriptions')
@@ -23,6 +36,86 @@ test('ASR 端点：Base URL 规范补全 /audio/transcriptions，不把 key 放�
   assert.throws(() => preflightSpeech(asrSettings({ asrProvider: 'openai', asrBaseUrl: 'https://api.example.com/v1', externalDataEnabled: true, externalConsent: true })), (error) => error.code === 'MISSING_API_KEY')
   assert.throws(() => preflightSpeech(asrSettings({ asrBaseUrl: 'https://api.example.com/v1', externalConsent: false })), (error) => error.code === 'EXTERNAL_NOT_CONFIRMED')
   assert.equal(preflightSpeech(asrSettings()).endpoint, 'http://127.0.0.1:8000/v1/audio/transcriptions')
+})
+
+test('DeepSeek ASR 端点与共用 Key：默认 https://api.deepseek.com/v1/tools/asr，可回退 asrApiKey，但须外部授权', () => {
+  assert.equal(DEEPSEEK_ASR_DEFAULT_BASE, 'https://api.deepseek.com')
+  assert.equal(buildDeepSeekAsrUrl(''), 'https://api.deepseek.com/v1/tools/asr')
+  assert.equal(buildDeepSeekAsrUrl('https://api.deepseek.com'), 'https://api.deepseek.com/v1/tools/asr')
+  assert.equal(buildDeepSeekAsrUrl('https://api.deepseek.com/v1'), 'https://api.deepseek.com/v1/tools/asr')
+  assert.equal(buildDeepSeekAsrUrl('https://api.deepseek.com/v1/tools/asr'), 'https://api.deepseek.com/v1/tools/asr')
+  assert.throws(() => buildDeepSeekAsrUrl('https://api.deepseek.com/v1?key=oops'), (error) => error.code === 'NOT_CONFIGURED')
+  const ds = asrSettings({
+    asrProvider: 'deepseek', asrBaseUrl: '', asrModel: '', sharedApiKey: 'ds-shared-key',
+    externalDataEnabled: true, externalConsent: true,
+  })
+  assert.equal(speechApiKey(ds), 'ds-shared-key')
+  assert.equal(speechApiKey({ ...ds, sharedApiKey: '', asrApiKey: 'asr-only' }), 'asr-only')
+  const pre = preflightSpeech(ds)
+  assert.equal(pre.provider, 'deepseek')
+  assert.equal(pre.endpoint, 'https://api.deepseek.com/v1/tools/asr')
+  assert.equal(pre.model, 'deepseek-asr')
+  assert.equal(JSON.stringify(pre).includes('ds-shared-key'), false)
+  assert.throws(() => preflightSpeech({ ...ds, externalConsent: false }), (error) => error.code === 'EXTERNAL_NOT_CONFIRMED')
+  assert.throws(() => preflightSpeech({ ...ds, externalDataEnabled: false, externalConsent: false }), (error) => error.code === 'EXTERNAL_NOT_CONFIRMED')
+  assert.throws(() => preflightSpeech({ ...ds, sharedApiKey: '', asrApiKey: '' }), (error) => error.code === 'MISSING_API_KEY')
+})
+
+test('DeepSeek ASR WAV 分块：110 秒以内的 16k 单声道 PCM16；每块保留原时间偏移；非法 WAV 拒绝', () => {
+  const wav = makePcmWav(5)
+  const parsed = parseWavBuffer(wav)
+  assert.equal(parsed.sampleRate, 16000)
+  assert.equal(parsed.channels, 1)
+  assert.equal(parsed.bitsPerSample, 16)
+  assert.equal(parsed.dataSize, 5 * 16000 * 2)
+  const chunks = splitPcmWavChunks(wav, { maxDurationSec: 2 })
+  assert.equal(chunks.length, 3)
+  assert.deepEqual(chunks.map((c) => c.durationSec), [2, 2, 1])
+  assert.deepEqual(chunks.map((c) => c.startSec), [0, 2, 4])
+  assert.ok(chunks.every((c) => c.buffer.subarray(0, 4).toString('ascii') === 'RIFF'))
+  assert.deepEqual(chunks.map((c) => parseWavBuffer(c.buffer).dataSize), [64000, 64000, 32000])
+  assert.throws(() => parseWavBuffer(Buffer.from('not a wav')), (error) => error.code === 'FFMPEG_FAILED')
+  assert.throws(() => splitPcmWavChunks(makePcmWav(1, { sampleRate: 8000 })), (error) => error.code === 'FFMPEG_FAILED')
+})
+
+test('DeepSeek ASR 转写：只用 multipart file 字段、共用 Key 放 Authorization；长音频自动分块并回填近似时间戳', async () => {
+  const dir = makeTemp('vv-ds-asr-')
+  try {
+    const audioPath = join(dir, 'audio.wav')
+    writeFileSync(audioPath, makePcmWav(115)) // 110s + 5s 两块
+    const calls = []
+    const settings = asrSettings({
+      asrProvider: 'deepseek', asrBaseUrl: '', sharedApiKey: 'ds-shared-key',
+      externalDataEnabled: true, externalConsent: true, asrApiKey: '',
+    })
+    const result = await transcribeAudio({
+      audioPath, settings, offsetSec: 10,
+      fetchImpl: async (url, options) => {
+        calls.push({ url, options })
+        return jsonResponse({ text: calls.length === 1 ? '前面的话' : '后面的话', duration_ms: calls.length === 1 ? 110000 : 5000 })
+      },
+      sleep: async () => {},
+    })
+    assert.equal(calls.length, 2)
+    for (const call of calls) {
+      assert.equal(call.url, 'https://api.deepseek.com/v1/tools/asr')
+      assert.equal(call.options.headers.Authorization, 'Bearer ds-shared-key')
+      assert.equal(call.options.headers['Content-Type'], undefined)
+      const form = call.options.body
+      assert.deepEqual([...form.keys()], ['file'], 'DeepSeek ASR 只接受 file 字段，不发送 OpenAI 的 model/response_format')
+      assert.equal(form.get('file').name, 'recording.wav')
+      assert.equal(form.get('model'), null)
+    }
+    assert.equal(result.status, 'ok')
+    assert.equal(result.provider, 'deepseek')
+    assert.equal(result.model, 'deepseek-asr')
+    assert.equal(result.text, '前面的话\n后面的话')
+    assert.deepEqual(result.segments, [
+      { start: 10, end: 120, text: '前面的话' },
+      { start: 120, end: 125, text: '后面的话' },
+    ])
+    assert.equal(JSON.stringify(result).includes('ds-shared-key'), false)
+  } finally { cleanup(dir) }
 })
 
 test('ASR 返回时间戳按原视频偏移对齐，乱序/非法段被过滤，text 为空时由 segments 拼出', () => {

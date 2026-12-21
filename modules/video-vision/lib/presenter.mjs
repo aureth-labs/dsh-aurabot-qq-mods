@@ -157,12 +157,16 @@ export function formatConfig(settings, { ffmpeg = null, queue = null } = {}) {
 }
 
 export function formatStatus({ settings, latest, queue, usage, tools, cache }) {
+  const visionLabel = visionProviderLabel(settings)
+  const external = settings.visionProvider === 'dsh' || settings.visionProvider === 'local'
+    ? '不适用（复用 DSH 现有认证 / 本地）'
+    : `${settings.externalDataEnabled ? '允许' : '关闭'} / 授权${settings.externalConsent ? '已确认' : '未确认'}`
   const lines = [
     '【视频感知状态】',
     `总开关：${settings.enabled ? '开启' : '关闭'}`,
     `私聊：${settings.privateEnabled ? '识别' : '关闭'}；群聊：${settings.groupEnabled ? (settings.groupMentionOnly ? '开启（仅被 @ 触发）' : '开启') : '关闭'}`,
-    `视觉模型：${settings.visionProvider} / ${settings.visionModel || '未配置'}；外部传输：${settings.externalDataEnabled ? '允许' : '关闭'}；授权确认：${settings.externalConsent ? '已确认' : '未确认'}`,
-    `精度：${settings.quality}；缓存：${settings.cacheTtlMin} 分钟；语音识别：${settings.asrEnabled ? '开启' : '关闭'}`,
+    `视觉模型：${visionLabel}；外部直连：${external}`,
+    `精度：${settings.quality}；缓存：${settings.cacheTtlMin} 分钟；语音识别：${settings.asrEnabled ? `开启（${asrProviderLabel(settings)}）` : '关闭'}`,
     `并发：运行 ${queue.active}，排队 ${queue.queued}（上限 ${queue.maxConcurrent}）`,
     `今日自己：实际分析 ${usage.analyses} 次，缓存命中 ${usage.cacheHits} 次，失败 ${usage.failures} 次`,
     `缓存条目：${cache?.entries ?? '未知'}`,
@@ -177,5 +181,19 @@ export function formatStatus({ settings, latest, queue, usage, tools, cache }) {
   return lines.join('\n')
 }
 
-export const SETTINGS_KEYS = Object.freeze(Object.keys(DEFAULT_SETTINGS))
+export function visionProviderLabel(settings) {
+  const provider = settings.visionProvider
+  if (provider === 'dsh') return '复用当前 DSH 模型（使用宿主已有认证，本模块无需 API Key）'
+  if (provider === 'deepseek') return `DeepSeek 官方 API / ${settings.visionModel || 'deepseek-flash'}（${settings.visionBaseUrl || 'https://api.deepseek.com'}）`
+  if (provider === 'gemini') return `Gemini / ${settings.visionModel || '未配置'}`
+  if (provider === 'local') return `本地 OpenAI 兼容 / ${settings.visionModel || '未配置'}`
+  return `OpenAI 兼容 / ${settings.visionModel || '未配置'}`
+}
 
+export function asrProviderLabel(settings) {
+  if (settings.asrProvider === 'deepseek') return 'DeepSeek 官方 ASR /v1/tools/asr'
+  if (settings.asrProvider === 'local') return `本地语音兼容 / ${settings.asrModel || '未配置'}`
+  return `Whisper / OpenAI 兼容 / ${settings.asrModel || '未配置'}`
+}
+
+export const SETTINGS_KEYS = Object.freeze(Object.keys(DEFAULT_SETTINGS))

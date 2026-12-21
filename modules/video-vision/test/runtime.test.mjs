@@ -92,6 +92,37 @@ test('私聊视频自动解析：成功交给主聊天流程，注入按发送�
   } finally { fx.cleanup() }
 })
 
+test('默认 DSH 复用 provider：实际环境无需 Base URL / API Key / 外部授权开关也能分析视频与测试模型', async () => {
+  const fx = makeFixture({ settings: {
+    visionProvider: 'dsh', visionBaseUrl: '', visionModel: '', visionApiKey: '', sharedApiKey: '',
+    externalDataEnabled: false, externalConsent: false,
+  } })
+  try {
+    assert.equal(await fx.runtime.handleMessage(videoMsg()), false)
+    assert.equal(fx.stats().analyzeCalls, 1)
+    assert.equal(fx.replies.length, 0)
+    const status = await command(fx, '视频状态').run('', { chatId: 'private:1', userId: '1' })
+    assert.match(status, /复用当前 DSH 模型/)
+    assert.match(status, /无需 API Key/)
+    const testResult = await command(fx, '测试视觉模型').run('', { chatId: 'private:1', userId: '1' })
+    assert.match(testResult, /连通正常/)
+    assert.match(testResult, /复用当前 DSH 模型/)
+  } finally { fx.cleanup() }
+})
+
+test('状态会警告内置 video-understand 抢占问题，提醒关闭内置旧视频理解', async () => {
+  const fx = makeFixture()
+  try {
+    fx.fake.api.has = (id) => id === 'video-understand'
+    const status = await fx.runtime.commandStatus({ chatId: 'private:1', userId: '1' })
+    assert.match(status, /内置.*video-understand/)
+    assert.match(status, /关闭内置视频理解/)
+    fx.fake.api.has = () => false
+    const clear = await fx.runtime.commandStatus({ chatId: 'private:1', userId: '1' })
+    assert.equal(clear.includes('内置「video-understand'), false)
+  } finally { fx.cleanup() }
+})
+
 test('autoReply=false：只有视频的消息不自动回复但保留上下文；带文字提问仍进入主聊天流程', async () => {
   const fx = makeFixture({ settings: { autoReply: false } })
   try {

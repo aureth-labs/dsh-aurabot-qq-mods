@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   isPrivateIPv4, isPrivateIPv6, isPublicAddress, assertSafeRemoteUrl, assertOutboundAllowed,
@@ -12,6 +12,7 @@ import {
   extractVideoSegments, extractVideoData, videoUrls, messageIdParam, isVideoOnlyText, parseCqVideoSegments,
 } from '../lib/qq-video.mjs'
 import { makeTemp, cleanup } from './helpers.mjs'
+import { discoverMediaExecutable, resolveMediaToolPath } from '../lib/ffmpeg.mjs'
 
 test('容器格式判断只信文件头，支持 MP4/MOV/AVI/WebM/MKV 并拒绝其他内容', () => {
   const mp4 = Buffer.alloc(32); mp4.write('ftypisom', 4, 'latin1')
@@ -160,4 +161,24 @@ test('每个任务独立随机目录；成功和抛错都会清理临时文件',
     assert.notEqual(third, dir1)
     cleanup(third)
   } finally { cleanup(base) }
+})
+
+test('FFmpeg / FFprobe 自动探测：环境变量、PATH 和当前平台可执行名；默认 ffmpeg 占位会被解析为绝对路径', () => {
+  const dir = makeTemp('vv-tools-')
+  try {
+    const name = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
+    const probeName = process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe'
+    const exe = join(dir, name)
+    const probe = join(dir, probeName)
+    writeFileSync(exe, 'not-executed-in-this-test')
+    writeFileSync(probe, 'not-executed-in-this-test')
+    if (process.platform !== 'win32') { chmodSync(exe, 0o755); chmodSync(probe, 0o755) }
+    const env = { PATH: dir, Path: dir }
+    assert.equal(discoverMediaExecutable('ffmpeg', { env, platform: process.platform }), exe)
+    assert.equal(discoverMediaExecutable('ffprobe', { env, platform: process.platform }), probe)
+    assert.equal(discoverMediaExecutable('ffmpeg', { env: { ...env, FFMPEG_PATH: exe }, platform: process.platform }), exe)
+    assert.equal(resolveMediaToolPath('ffmpeg', 'ffmpeg', { env, platform: process.platform }), exe)
+    assert.equal(resolveMediaToolPath('ffprobe', 'ffprobe', { env, platform: process.platform }), probe)
+    assert.equal(resolveMediaToolPath('ffmpeg', '/custom/ffmpeg', { env, platform: process.platform }), '/custom/ffmpeg')
+  } finally { cleanup(dir) }
 })

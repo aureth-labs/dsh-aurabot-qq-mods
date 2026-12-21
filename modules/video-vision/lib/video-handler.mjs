@@ -8,7 +8,7 @@ import { adminDetailOf, newError, userMessageOf } from './errors.mjs'
 import { principalHash } from './security.mjs'
 import { withTaskDir } from './security.mjs'
 import { downloadVideo } from './downloader.mjs'
-import { probeVideo, validateVideoLimits, checkTool } from './ffmpeg.mjs'
+import { probeVideo, validateVideoLimits, checkTool, resolveMediaToolPath } from './ffmpeg.mjs'
 import { sniffContainer, SUPPORTED_FORMATS } from './formats.mjs'
 import { readHead, sha256File, retainOriginal, findRetained } from './file-utils.mjs'
 import { extractVideoData, extractVideoSegments, videoUrls, messageIdParam, isVideoOnlyText } from './qq-video.mjs'
@@ -22,7 +22,7 @@ import { callVision, preflightVision } from './vision-provider.mjs'
 import { parseTimeRange, parseNaturalTimeRange, looksLikeSegmentRequest, looksLikeReanalyzeRequest } from './time-range.mjs'
 import {
   formatSummary, formatDetailed, formatTranscript, formatEvaluation, formatFocus,
-  formatUsage, formatConfig, formatStatus, formatHelp,
+  formatUsage, formatConfig, formatStatus, formatHelp, visionProviderLabel,
 } from './presenter.mjs'
 
 const PENDING_TTL_MS = 10 * 60_000
@@ -47,6 +47,7 @@ export function createVideoVisionRuntime(api, deps = {}) {
   const _retainOriginal = deps.retainOriginal || retainOriginal
   const _findRetained = deps.findRetained || findRetained
   const _callVision = deps.callVision || callVision
+  const _askCurrentModel = deps.askCurrentModel || (typeof api.ask === 'function' ? api.ask.bind(api) : null)
   const _sniff = deps.sniffContainer || sniffContainer
 
   let lastSettings = normalizeSettings({})
@@ -75,8 +76,23 @@ export function createVideoVisionRuntime(api, deps = {}) {
   const cache = createAnalysisCache({ dir: api.dataDir('cache'), now })
   const queue = new TaskQueue({ maxConcurrent: lastSettings.maxConcurrent, maxQueued: 64 })
 
+  function builtinVideoConflict() {
+    try { return typeof api.has === 'function' && Boolean(api.has('video-understand')) } catch { return false }
+  }
+  if (builtinVideoConflict()) {
+    try {
+      api.log?.warn?.('[video-vision] 检测到内置「video-understand（视频理解）」仍在运行；它先注册 message 钩子并会接管视频消息。请在 Aurabot 面板关闭内置「视频理解」后再使用本模块。')
+    } catch {}
+  }
+
   function readSettings() {
-    try { lastSettings = normalizeSettings(api.settings()) } catch {}
+    try {
+      const next = normalizeSettings(api.settings())
+      // 留空 / ffmpeg / ffprobe 占位时自动找本机可执行文件（含 Windows WinGet 安装）；显式绝对路径优先。
+      next.ffmpegPath = resolveMediaToolPath('ffmpeg', next.ffmpegPath)
+      next.ffprobePath = resolveMediaToolPath('ffprobe', next.ffprobePath)
+      lastSettings = next
+    } catch {}
     return lastSettings
   }
 
@@ -327,6 +343,7 @@ export function createVideoVisionRuntime(api, deps = {}) {
             result = await _analyzeVideo({
               filePath: acquired.filePath, container: acquired.container, meta: acquired.meta, settings, workDir,
               videoHash, startSec: window.startSec, endSec: window.endSec, signal: controller.signal, now,
+              deps: { askImpl: _askCurrentModel, fetchImpl: deps.fetchImpl, sleep: deps.sleep, onRetry: deps.onRetry },
             })
           } catch (error) {
             usage.recordFailure(userId, { apiAttempts: error?.attempts || 0 })
@@ -681,11 +698,12 @@ export function createVideoVisionRuntime(api, deps = {}) {
       nativeVideo: null,
       parseText: null,
       signal: null,
+      askImpl: _askCurrentModel,
       fetchImpl: deps.fetchImpl,
       sleep: deps.sleep,
     })
     if (!String(result?.text || '').trim()) throw newError('VISION_BAD_RESPONSE', { message: '连通性测试没有返回文字' })
-    return `视觉模型连通正常（${settings.visionProvider} / ${settings.visionModel}，请求 ${result.attempts || 1} 次，耗时 ${getNow() - started}ms）。`
+    return `视觉模型连通正常（${visionProviderLabel(settings)}，请求 ${result.attempts || 1} 次，耗时 ${getNow() - started}ms）。`
   }
 
   async function commandTestFfmpeg(msg) {
@@ -711,7 +729,7 @@ export function createVideoVisionRuntime(api, deps = {}) {
     const tools = await buildToolsStatus()
     let cacheStats = { entries: 0 }
     try { cacheStats = await cache.stats(principalOf(chatId, userId)) } catch {}
-    return formatStatus({
+    const status = formatStatus({
       settings,
       latest,
       queue: queue.stats,
@@ -719,6 +737,9 @@ export function createVideoVisionRuntime(api, deps = {}) {
       cache: cacheStats,
       tools: { ffmpeg: tools.ffmpeg, ffprobe: tools.ffprobe },
     })
+    return builtinVideoConflict()
+      ? `${status}\n\n⚠️ 内置「video-understand（视频理解）」仍在运行并会先接管视频消息。请到 Aurabot 面板的模块列表关闭内置视频理解，再发送视频；否则本模块收不到那些消息。`
+      : status
   }
 
   function commandHelp() {

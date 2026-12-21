@@ -228,7 +228,7 @@ export async function analyzeVideoFile({
   try {
     modelResult = await callModel({
       settings, prompt, frames: modelFrames, nativeVideo, parseText: parseVisionAnalysis, signal,
-      fetchImpl: deps.fetchImpl, sleep: deps.sleep, onRetry: deps.onRetry,
+      fetchImpl: deps.fetchImpl, sleep: deps.sleep, onRetry: deps.onRetry, askImpl: deps.askImpl,
     })
   } catch (error) {
     if (error instanceof VideoVisionError) throw error
