@@ -1,0 +1,16 @@
+{
+  "id": "video-vision",
+  "name": "视频感知（Video Vision）",
+  "version": "1.0.0",
+  "description": "让 Aurabot 真正看懂 QQ 私聊 / 群聊视频：智能抽帧 + 可选语音识别，独立视觉模型，短期追问上下文，把结构化资料交给原本的人格聊天流程；不伪造没看到的内容。",
+  "category": "tool",
+  "tags": ["视频理解", "多模态", "语音识别", "上下文", "隐私"],
+  "platforms": ["qq"],
+  "author": "krismile-lin",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.4",
+  "requires": [],
+  "capabilities": ["filesystem", "process", "network"]
+}
+

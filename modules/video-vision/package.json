@@ -1,0 +1,11 @@
+{
+  "name": "aurabot-video-vision",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Aurabot 的视频感知模块自动化测试（零第三方依赖，模型 API 全部 mock）",
+  "scripts": {
+    "test": "node --test --test-force-exit \"test/*.test.mjs\""
+  }
+}
+
