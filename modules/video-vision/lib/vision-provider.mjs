@@ -105,7 +105,7 @@ export function buildVisionRequest({ settings, prompt, frames = [], nativeVideo 
   if (pre.kind === 'dsh' || pre.kind === 'deepseek') {
     throw newError('NOT_CONFIGURED', { message: '该 provider 使用专用调用路径，不构建通用 HTTP 请求' })
   }
-  const maxTokens = Math.max(128, Math.min(8192, Math.round(Number(settings.visionMaxTokens) || 1200)))
+  const maxTokens = Math.max(128, Math.min(8192, Math.round(Number(settings.visionMaxTokens) || 4096)))
   const authHeaders = {}
   if (settings.visionApiKey) {
     if (pre.kind === 'gemini') authHeaders['x-goog-api-key'] = String(settings.visionApiKey)
@@ -225,7 +225,21 @@ function normalizeVisionFailure(error) {
 }
 
 function maxOutputTokens(settings) {
-  return Math.max(128, Math.min(8192, Math.round(Number(settings.visionMaxTokens) || 1200)))
+  return Math.max(128, Math.min(8192, Math.round(Number(settings.visionMaxTokens) || 4096)))
+}
+
+/**
+ * DSH 当前模型的 `api.ask` 不返回 finish reason；实测 deepseek-flash 在输出预算 1200 时会把 JSON 截断在
+ * 480～1414 个字符（Aurabot 用量记录为 output=1200）。JSON 解析失败时下一次重试提高输出预算，最多 8192。
+ * DSH 复用模式最低按 4096 发起（兼容旧配置里遗留的 1200 默认值）；用户设置更高时尊重设置。
+ */
+export function dshOutputBudget(settings, attempt = 0) {
+  // 旧版本默认 1200 已在真实 deepseek-flash 上证实会把 JSON 截断；DSH 复用模式至少按 4096 发起。
+  // 用户之后若主动设置更高的值，仍以该值为准（最高 8192）。
+  const base = Math.max(4096, maxOutputTokens(settings))
+  const index = Math.max(0, Math.floor(Number(attempt) || 0))
+  if (index === 0) return Math.min(8192, base)
+  return 8192
 }
 
 function parsedModelOutput(text, parseText) {
@@ -296,7 +310,7 @@ async function callDshVision({ settings, prompt, frames, nativeVideo, parseText,
     : Math.max(1000, Number(settings.apiTimeoutSec) * 1000)
   let attempts = 0
   try {
-    return await retryWithBackoff(async () => {
+    return await retryWithBackoff(async (attempt) => {
       attempts++
       if (signal?.aborted) throw newError('CANCELLED', { message: 'DSH 模型请求已取消' })
       let text
@@ -305,7 +319,7 @@ async function callDshVision({ settings, prompt, frames, nativeVideo, parseText,
           system: VISION_SYSTEM_PROMPT,
           text: askText,
           images,
-          maxTokens: maxOutputTokens(settings),
+          maxTokens: dshOutputBudget(settings, attempt),
           temperature: 0.2,
         }), timeoutMs, signal)
       } catch (error) { throw classifyDshFailure(error) }

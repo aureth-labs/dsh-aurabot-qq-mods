@@ -144,6 +144,8 @@ sudo pacman -S ffmpeg
 
 说明：Aurabot v1.3.4 的 `api.ask` 源码/SDK 注释支持 `images` 参数（`[{data, mediaType}]`，内部会登记为 DSH attachments）；`modules/API.md` 的简表只列了文本参数。本模块的 minPluginVersion 固定为 1.3.4，并在宿主未提供 `api.ask` 时优雅报错。`/视频用量` 在 DSH 复用模式下只能统计本地分析次数/帧数/请求尝试（Token 为 0，因为 `api.ask` 只返回文本）；DSH/Aurabot 自己的用量统计仍会记录这次模型调用。
 
+**输出预算实测**：当前环境的 `deepseek-flash` 在 1200 最大输出 Token 下会把结构化 JSON 截断在 480～1414 个字符，触发 `VISION_BAD_RESPONSE`；这不是消息丢失。本模块默认 `visionMaxTokens=4096`，DSH 复用模式最低也按 **4096** 使用（旧配置遗留的 1200 也一样），若仍解析失败，重试时将预算提高到 **8192**。2026-12-22 真实 QQ 复测中，改按 4096 调用后模型返回了完整 JSON（该次实际输出 1632 Token），视频、引用视频和 `/视频状态` 均正常。
+
 ### 2. DeepSeek 官方 API（`deepseek-flash` 视觉 + `/v1/tools/asr` 语音，可共用一把 Key）
 
 当宿主无法复用 DSH 当前认证，或想直连 DeepSeek 官方 API 时：
@@ -254,7 +256,7 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 | 视觉模型 API Key（直连时使用） | 空 | 官方 password 设置保存；DSH 复用不需要；DeepSeek 优先用共用 Key；本地模型可留空。 |
 | DeepSeek 共用 API Key（视觉与语音可共用） | 空 | 直连 DeepSeek 官方 API（视觉 deepseek-flash / 语音 /v1/tools/asr）时填一次即可；不用时留空。 |
 | 视觉模型名称（直连时使用） | 空 | DeepSeek 留空=deepseek-flash；其它直连按服务商；DSH 复用忽略。 |
-| 视觉模型最大输出 Token | 1200 | 128～8192；过小会截断 JSON。 |
+| 视觉模型最大输出 Token | 4096 | 128～8192；DSH 复用模式最低按 4096 使用，仍解析失败时重试提高到 8192。直连 provider 设太小会截断 JSON。 |
 | 原生视频理解模式（仅 Gemini） | 关闭 | 只对 Gemini 的 MP4/MOV/WebM 且不超 nativeMaxMB 生效。 |
 | 原生视频最大原始体积（MB） | 12 | 1～25；超过自动退回抽帧。 |
 | 模型 API 请求超时（秒） | 60 | 5～300；单次尝试的视觉/语音请求超时。 |
@@ -443,7 +445,7 @@ Base URL 写到通常的 `/v1` 这一级即可；已经写到 `/chat/completions
 
 **模型一直返回格式异常**
 
-视觉模型有时输出 Markdown 或截断 JSON；模块会剥代码围栏、提取首个可解析 JSON，并在 `maxRetries` 内重试。仍失败试：换更稳的模型、提高 `visionMaxTokens`（可能截断）、降低 `imageMaxSide`/帧数，或检查该模型是否真的支持图片。
+视觉模型有时输出 Markdown 或截断 JSON；模块会剥代码围栏、提取首个可解析 JSON，并在 `maxRetries` 内重试。DSH 复用模式默认至少 4096 输出 Token（旧配置 1200 也按 4096 用），仍解析失败时下一次重试提高到 8192。真实环境曾因 1200 截断导致 `VISION_BAD_RESPONSE`，提高预算后已实际通过 QQ 测试。仍失败可再检查：换更稳的模型、降低 `imageMaxSide`/帧数，或确认直连 provider 的 `visionMaxTokens` 是否过小。
 
 **视频没有声音 / 语音识别失败**
 

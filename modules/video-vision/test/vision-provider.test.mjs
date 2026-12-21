@@ -5,7 +5,7 @@ import {
   buildChatCompletionsUrl, buildGeminiGenerateUrl, preflightVision, buildVisionRequest,
   extractProviderText, extractUsage, callVision, DEEPSEEK_DEFAULT_MODEL, DEEPSEEK_DEFAULT_BASE,
   buildDeepSeekMessagesUrl, buildDeepSeekVisionRequest, parseDeepSeekMessagesResponse,
-  deepseekVisionKey,
+  deepseekVisionKey, dshOutputBudget,
 } from '../lib/vision-provider.mjs'
 import { parseVisionAnalysis, buildVisionUserPrompt } from '../lib/analysis.mjs'
 import { jsonResponse, fakeVisual } from './helpers.mjs'
@@ -92,10 +92,10 @@ test('DSH 复用模式：默认无需 Base URL / API Key，单次 api.ask 发送
     assert.deepEqual(ask.images.map((x) => x.data), ['RlJBTUU0', 'RlJBTUU2', 'RlJBTUU4'])
     assert.match(ask.system, /不可信资料|不要识别真实人物身份/)
     assert.match(ask.text, /00:00/)
-    assert.equal(ask.maxTokens, 1200)
     assert.equal(Object.hasOwn(ask, 'model'), false, '不覆盖宿主当前模型/识图模型选择')
     assert.equal(Object.hasOwn(ask, 'apiKey'), false)
   }
+  assert.deepEqual(asks.map((ask) => ask.maxTokens), [4096, 8192], '格式异常重试会提高输出预算')
   assert.equal(result.provider, 'dsh')
   assert.equal(result.model, 'current-dsh-model')
   assert.equal(result.attempts, 2)
@@ -128,6 +128,28 @@ test('DSH 当前模型的错误分类：不支持图片不重试，额度/鉴权
   assert.equal((await callVision({ settings, prompt: 'p', frames, askImpl: async () => { throw Object.assign(new Error('quota exhausted'), { code: 'QUOTA' }) }, sleep: async () => {} }).then(() => null, (e) => e)).code, 'VISION_QUOTA')
 })
 
+test('DSH JSON 截断：旧配置 1200 也至少用 4096 输出预算；仍被截断时下一次提高到 8192 并成功', async () => {
+  assert.equal(DEFAULT_SETTINGS.visionMaxTokens, 4096)
+  const settings = normalizeSettings({ ...DEFAULT_SETTINGS, visionProvider: 'dsh', visionMaxTokens: 1200, maxRetries: 2 })
+  assert.deepEqual([0, 1, 2, 3].map((attempt) => dshOutputBudget(settings, attempt)), [4096, 8192, 8192, 8192])
+  assert.deepEqual([0, 1].map((attempt) => dshOutputBudget({ ...settings, visionMaxTokens: 4096 }, attempt)), [4096, 8192])
+  const full = JSON.stringify(fakeVisual())
+  const truncated = full.slice(0, Math.max(80, Math.floor(full.length / 2)))
+  assert.throws(() => parseVisionAnalysis(truncated), (error) => error.code === 'VISION_BAD_RESPONSE')
+  const budgets = []
+  const askImpl = async (options) => {
+    budgets.push(options.maxTokens)
+    return budgets.length === 1 ? truncated : full
+  }
+  const result = await callVision({
+    settings, prompt: 'p', frames: [{ mimeType: 'image/jpeg', dataBase64: 'QQ==', timestampSec: 0 }],
+    parseText: parseVisionAnalysis, askImpl, sleep: async () => {},
+  })
+  assert.deepEqual(budgets, [4096, 8192])
+  assert.equal(result.attempts, 2)
+  assert.equal(result.parsed.summary, fakeVisual().summary)
+})
+
 test('DeepSeek 官方设置：默认 Base / 模型为 https://api.deepseek.com 与 deepseek-flash；共用 Key 与外部授权检查', () => {
   assert.equal(DEEPSEEK_DEFAULT_BASE, 'https://api.deepseek.com')
   assert.equal(DEEPSEEK_DEFAULT_MODEL, 'deepseek-flash')
@@ -153,7 +175,7 @@ test('DeepSeek 官方设置：默认 Base / 模型为 https://api.deepseek.com �
   assert.equal(request.headers['anthropic-version'], '2023-06-01')
   assert.equal(request.body.model, 'deepseek-flash')
   assert.equal(request.body.stream, true)
-  assert.equal(request.body.max_tokens, 1200)
+  assert.equal(request.body.max_tokens, 4096)
   assert.equal(request.body.system.includes('不可信资料'), true)
   const content = request.body.messages[0].content
   assert.equal(content[0].text, '观察')
@@ -231,7 +253,7 @@ test('OpenAI 兼容请求：时间戳标签逐帧对应，图片是 data URL，�
   const request = buildVisionRequest({ settings, prompt: '观察视频', frames })
   assert.equal(request.method, undefined)
   assert.equal(request.body.model, 'vision-model')
-  assert.equal(request.body.max_tokens, 1200)
+  assert.equal(request.body.max_tokens, 4096)
   assert.equal(request.body.stream, false)
   assert.equal(request.headers.Authorization, 'Bearer sk-test-secret-123456')
   const content = request.body.messages[1].content
@@ -257,7 +279,7 @@ test('Gemini 帧请求：inline_data + systemInstruction，图片顺序与 Gemin
   assert.match(parts[1].text, /00:01/)
   assert.deepEqual(parts[2].inline_data, { mime_type: 'image/png', data: 'UE5H' })
   assert.equal(request.body.systemInstruction.parts[0].text.includes('不可信资料'), true)
-  assert.equal(request.body.generationConfig.maxOutputTokens, 1200)
+  assert.equal(request.body.generationConfig.maxOutputTokens, 4096)
   const native = buildVisionRequest({ settings, prompt: '看整段', nativeVideo: { mimeType: 'video/webm', dataBase64: 'V0VC' } })
   assert.deepEqual(native.body.contents[0].parts[1].inline_data, { mime_type: 'video/webm', data: 'V0VC' })
   assert.equal(native.body.contents[0].parts.length, 2)
