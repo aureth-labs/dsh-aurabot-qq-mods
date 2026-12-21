@@ -69,7 +69,9 @@ export async function createFamilyCompanion(api, resources, { execute,
       const operation = ++stateOperation;
       last = { ...last, phase: 'thinking', error: null };
       try {
-        const result = await (await ensureSession()).ask(text, options);
+        const activeSession = await ensureSession();
+        options?.onProgress?.('thinking');
+        const result = await activeSession.ask(text, options);
         if (operation === stateOperation) last = { ...last, checked: true, phase: result.suppressSpeech ? 'handled' : 'answered', toolCalls: result.toolCalls };
         return result.suppressSpeech ? result : result.text;
       } catch (error) {

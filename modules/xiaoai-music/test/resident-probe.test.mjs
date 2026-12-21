@@ -38,6 +38,48 @@ async function harness(t, options = {}) {
     setTime: value => { now = value; }, setRecords: value => { records = value; } };
 }
 
+test('a short recognition tail before a repeated explicit song request is tolerated without accepting casual mentions', async t => {
+  const h = await harness(t);
+  await h.probe.arm({ persistent: true });
+  const first = record(100100, 'one', '小半，播放测试小曲');
+  const repeat = record(118100, 'two', '窗外花开小半播放测试小曲');
+  const mentions = ['举例','这句','比如这句','取消','拒绝','关闭','如果','假如','禁止','取消刚才','他说的是','我不希望','昨天看到','停止','不要再让'].map((prefix, i) =>
+    record(118200 + i, 'mention-' + i, prefix + '小半播放测试小曲'));
+  h.setTime(119000); h.setRecords([first, repeat, ...mentions, record(118300, 'mention', '我想让小半播放测试小曲'),
+    record(118400, 'negative', '不要小半播放测试小曲'), record(118500, 'chat', '我喜欢小半')]);
+  await h.probe.poll(); await settle();
+  assert.deepEqual(h.questions.map(item => item.text), ['播放测试小曲', '播放测试小曲']);
+  await h.probe.poll(); await settle(); assert.equal(h.questions.length, 2);
+  h.setTime(150000); h.setRecords([first, record(149000, 'expired', '窗外花开小半播放测试小曲')]);
+  await h.probe.poll(); assert.equal(h.questions.length, 2);
+});
+
+test('a delayed cloud record spoken during adapter loss is not replayed after recovery', async t => {
+  let ready = true;
+  const h = await harness(t, { speaker: { audioReady: () => ready } });
+  await h.probe.arm({ persistent: true });
+  ready = false; h.setTime(118000); await h.probe.poll();
+  ready = true; h.setTime(121000);
+  const delayed = record(117000, 'late', '小伴播放测试小曲');
+  h.setRecords([delayed]); await h.probe.poll(); await settle();
+  assert.deepEqual(h.questions, []); assert.match(h.probe.observations.get(recordKey(delayed)), /网卡/);
+  h.setTime(125000); h.setRecords([delayed, record(123000, 'new', '小伴新问题')]);
+  await h.probe.poll(); await settle(); assert.deepEqual(h.questions.map(item => item.text), ['新问题']);
+});
+
+test('offline requests are marked once, never played on recovery, and pause still works', async t => {
+  let ready = false;
+  const h = await harness(t, { speaker: { audioReady: () => ready } });
+  await h.probe.arm({ persistent: true });
+  const first = record(100001, 'unavailable', '小伴，播放测试小曲');
+  h.setRecords([first, record(100002, 'pause', '小伴暂停')]); await h.probe.poll(); await settle();
+  assert.match(h.probe.observations.get(recordKey(first)), /网卡/);
+  assert.deepEqual(h.actions, ['pause']); assert.deepEqual(h.questions, []);
+  ready = true;
+  h.setRecords([first, record(100003, 'new', '小伴，新问题')]); await h.probe.poll(); await settle();
+  assert.deepEqual(h.questions.map(item => item.text), ['新问题']);
+});
+
 test('per-record diagnostics distinguish unmatched, completed and failed records without replay', async t => {
  const h=await harness(t);
  await h.probe.arm({persistent:true});

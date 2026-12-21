@@ -75,6 +75,68 @@ test('repeated requests during full generation share one render', async t => {
   assert.equal(h.renders(), 1);
 });
 
+test('a queued request reuses a valid song published by another library before rendering starts', async t => {
+  let release, started;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const began = new Promise(resolve => { started = resolve; });
+  let runs = 0;
+  const h = await libraryHarness(t, { wait: () => { if (++runs === 1) { started(); return blocked; } } });
+  h.library.addSources([{ id: 'synthetic-blocker', title: '隔离占位曲', durationSec: 180 }]);
+  const blocker = await h.library.request('synthetic-blocker'); await began;
+  const queued = await h.library.request('synthetic-source');
+  const other = h.create(); await other.open(); other.addSources([...h.library.sources.values()]);
+  const published = await other.request('synthetic-source'); await other.wait(published.id);
+  release(); await h.library.wait(blocker.id);
+  const result = await h.library.wait(queued.id);
+  assert.equal(result.id, published.id); assert.equal(h.renders(), 2);
+  assert.equal(h.library.status().jobs.find(job => job.id === queued.id).state, 'ready');
+});
+
+test('a duplicate render reuses the validated winner instead of failing on its existing audio', async t => {
+  const releases = [];
+  let started;
+  const h = await libraryHarness(t, { wait: () => new Promise(resolve => { releases.push(resolve); started?.(); }) });
+  const waitForStart = async count => { while (releases.length < count) await new Promise(resolve => { started = resolve; }); };
+  const other = h.create(); await other.open(); other.addSources([...h.library.sources.values()]);
+  const first = await h.library.request('synthetic-source'); await waitForStart(1);
+  const duplicate = await other.request('synthetic-source'); await waitForStart(2);
+  releases[0](); const original = await h.library.wait(first.id);
+  const metadataFile = join(h.library.metadataRoot, first.id + '.json');
+  const before = await readFile(metadataFile, 'utf8');
+  const bytes = await readFile(join(h.library.root, original.file));
+  releases[1](); const result = await other.wait(duplicate.id);
+  assert.equal(result.id, original.id);
+  assert.equal(await readFile(metadataFile, 'utf8'), before);
+  assert.deepEqual(await readFile(join(h.library.root, original.file)), bytes);
+  assert.equal(other.status().jobs[0].state, 'ready');
+});
+
+test('a recovered cache hit does not keep rejecting the previous failed job', async t => {
+  let attempts = 0;
+  const h = await libraryHarness(t, { wait: () => { if (++attempts === 1) throw Error('synthetic first failure'); } });
+  const failed = await h.library.request('synthetic-source'); await assert.rejects(h.library.wait(failed.id));
+  const other = h.create(); await other.open(); other.addSources([...h.library.sources.values()]);
+  const winner = await other.request('synthetic-source'); await other.wait(winner.id);
+  const reused = await h.library.request('synthetic-source');
+  assert.equal(reused.reused, true);
+  assert.equal((await h.library.wait(reused.id)).id, winner.id);
+  assert.equal(h.library.status().jobs.some(job => job.id === reused.id && job.state === 'failed'), false);
+});
+
+test('simultaneous publications of one identity both resolve to the validated saved song', async t => {
+  let release, both;
+  const rendering = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { both = resolve; });
+  let renders = 0;
+  const h = await libraryHarness(t, { wait: () => { if (++renders === 2) both(); return rendering; } });
+  const other = h.create(); await other.open(); other.addSources([...h.library.sources.values()]);
+  const [first, second] = await Promise.all([h.library.request('synthetic-source'), other.request('synthetic-source')]);
+  await started; release();
+  const [saved, reused] = await Promise.all([h.library.wait(first.id), other.wait(second.id)]);
+  assert.equal(saved.id, reused.id);
+  assert.equal((await h.library.get(saved.id)).audioSha256, reused.audioSha256);
+});
+
 test('short output and conversion failures cannot become full mother entries', async t => {
   for (const option of [{ short: true }, { sourceShort: true }, { fail: true }]) {
     const h = await libraryHarness(t, option);

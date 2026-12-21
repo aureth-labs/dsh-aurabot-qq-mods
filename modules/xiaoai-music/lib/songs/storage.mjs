@@ -10,6 +10,7 @@ export function resourcePaths(base) {
     workRoot: join(familyRoot, 'Generation-Work'),
     playlistsFile: join(familyRoot, 'Playlists', '家庭歌单.json'),
     directoriesFile: join(familyRoot, 'Music', 'directories.json'),
+    batchFile: join(familyRoot, 'Generation', '批量任务.json'),
     cursorFile: join(familyRoot, 'Speaker', '语音入口游标.json'),
     dialogueWorkRoot: join(familyRoot, 'Dialogue-Work'),
     listenerFile: join(familyRoot, 'Speaker', '常驻入口.json'),

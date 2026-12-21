@@ -53,11 +53,13 @@ export class FamilyPlayback {
     return failure;
   }
   assertAvailable(ids, { saved = true, restored = false } = {}) {
+    // DirectoryLibrary builds a merged map on access. Share it only within this synchronous check.
+    const entries = saved ? this.library.entries : null;
+    const indexed = entries instanceof Map;
     for (const id of ids) {
       if (this.removingEntries.has(id)) throw new FamilySongError('FAMILY_ENTRY_REMOVING', '这首歌曲正在删除，请稍后再选择。');
       if (!saved) continue;
-      const indexed = this.library.entries instanceof Map;
-      const present = indexed && this.library.entries.has(id);
+      const present = indexed && entries.has(id);
       if ((indexed && !present) || (this.removedEntries.has(id) && !present && !restored)) {
         throw new FamilySongError('FAMILY_ENTRY_MISSING', '这首完整歌曲已不在曲库，请重新选择。');
       }
@@ -89,8 +91,9 @@ export class FamilyPlayback {
   }
   async source(sourceId, options) {
     const blockedAtStart = new Set(this.removingEntries);
-    if (this.library.entries instanceof Map && [...blockedAtStart].some(id =>
-      String(this.library.entries.get(id)?.source?.id) === String(sourceId))) {
+    const entries = blockedAtStart.size ? this.library.entries : null;
+    if (entries instanceof Map && [...blockedAtStart].some(id =>
+      String(entries.get(id)?.source?.id) === String(sourceId))) {
       throw new FamilySongError('FAMILY_ENTRY_REMOVING', '这首歌曲正在删除，请稍后再选择。');
     }
     this.list = null;
@@ -119,13 +122,13 @@ export class FamilyPlayback {
     this.list = null;
     return this.startEntry(String(id), announce, null, isCurrent);
   }
-  async audio(entry, { isCurrent = () => true, beforeSubmit } = {}) {
+  async audio(entry, { isCurrent = () => true, beforeSubmit, onProgress } = {}) {
     if (!entry || typeof entry.id !== 'string' || !entry.id ||
         typeof entry.absoluteFile !== 'string' || !entry.absoluteFile || !(entry.duration > 0) || !Number.isFinite(entry.duration)) {
       throw new FamilySongError('FAMILY_AUDIO_INVALID', '本次对话音频不可用。');
     }
     this.list = null;
-    return this.startEntry(entry.id, false, entry, isCurrent, beforeSubmit);
+    return this.startEntry(entry.id, false, entry, isCurrent, beforeSubmit, onProgress);
   }
   async playlist(ids, { mode = 'sequential', announce = false, isCurrent = null } = {}) {
     if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string' || !id.trim())) {
@@ -153,7 +156,7 @@ export class FamilyPlayback {
     this.list.index++;
     return this.startEntry(this.list.ids[this.list.index], false, null, isCurrent);
   }
-  async startEntry(id, announce = false, readyEntry = null, isCurrent = null, beforeSubmit) {
+  async startEntry(id, announce = false, readyEntry = null, isCurrent = null, beforeSubmit, onProgress) {
     this.assertAvailable([id], { saved: !readyEntry });
     this.clearEnd();
     const ticket = ++this.generation;
@@ -165,7 +168,7 @@ export class FamilyPlayback {
     try {
       await this.halt(ticket);
       if (ticket !== this.generation) return { ...this.status(), cancelled: true };
-      this.finish(id, ticket, announce, readyEntry, isCurrent, false, beforeSubmit);
+      this.finish(id, ticket, announce, readyEntry, isCurrent, false, beforeSubmit, onProgress);
       return this.status();
     } catch (error) {
       throw this.fail(ticket, error, 'stop');
@@ -178,7 +181,7 @@ export class FamilyPlayback {
       this.current = null;
     });
   }
-  finish(id, ticket, announce = false, readyEntry = null, isCurrent = null, restored = false, beforeSubmit) {
+  finish(id, ticket, announce = false, readyEntry = null, isCurrent = null, restored = false, beforeSubmit, onProgress) {
     let step = 'prepare';
     this.task = (readyEntry ? Promise.resolve() : this.library.wait(id)).then(() => this.enqueue(async () => {
       if (ticket !== this.generation) return;
@@ -188,6 +191,7 @@ export class FamilyPlayback {
       const entry = readyEntry || await this.library.get(id);
       this.assertAvailable([id], { saved: !readyEntry, restored });
       step = 'connect';
+      onProgress?.('connecting');
       const speaker = await this.getSpeaker();
       if (ticket !== this.generation) return;
       this.assertAvailable([id], { saved: !readyEntry, restored });
@@ -209,7 +213,7 @@ export class FamilyPlayback {
       if (restored) this.removedEntries.delete(id);
       step = 'play';
       const submit = beforeSubmit && (() => beforeSubmit(() => ticket === this.generation && isCurrent()));
-      const result = await speaker.playFile(entry.absoluteFile, entry.duration, submit);
+      const result = await speaker.playFile(entry.absoluteFile, entry.duration, submit, onProgress);
       if (ticket === this.generation) {
         if (isCurrent && !isCurrent()) {
           step = 'stop';

@@ -1,6 +1,11 @@
 const { useState, useEffect, useRef } = React;
 const flex = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 };
 const ALL_SONGS = '__all__';
+const sortPreferenceKey = (playlist, directory) => 'aurabot:xiaoai-music:sort:' + encodeURIComponent(playlist) + ':' + encodeURIComponent(directory);
+const readSortPreference = key => {
+  try { const value = localStorage.getItem(key); return ['', 'time', 'title', 'voice'].includes(value) ? value : ''; }
+  catch { return ''; }
+};
 const songCollator = new Intl.Collator('zh-Hans-CN-u-co-pinyin', { numeric: true, sensitivity: 'base' });
 const listInput = { flex: '1 1 220px', width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' };
 const compactInput = { width: 'auto', minWidth: 0, maxWidth: 'min(100%, 320px)', boxSizing: 'border-box' };
@@ -8,8 +13,20 @@ const checkboxArea = { display: 'inline-flex', alignItems: 'center', justifyCont
   gap: 8, minWidth: 44, minHeight: 44, flexShrink: 0, cursor: 'pointer' };
 const checkboxSize = { width: 20, height: 20, margin: 0, cursor: 'inherit' };
 const pendingJob = job => ['queued', 'generating'].includes(job?.state);
+const responseStages = { session: '准备对话会话', thinking: '模型思考', preparing: '准备应答音频', queued: '等待发送',
+  connecting: '连接音箱', sending: '下发音频', 'waiting-audio': '等待音箱取音频', 'audio-read': '音箱已开始取音频',
+  delivered: '应答音频已交付', handled: '指令已处理', cancelled: '已取消或被新指令替代', failed: '处理失败' };
+const durationText = ms => ms < 1000 ? Math.round(ms) + ' 毫秒' : (ms / 1000).toFixed(1) + ' 秒';
+const ageText = at => {
+  if (!Number.isFinite(at)) return '暂无记录';
+  const ms = Math.max(0, Date.now() - at);
+  return ms < 1000 ? '刚刚' : ms < 60000 ? Math.floor(ms / 1000) + ' 秒前'
+    : ms < 3600000 ? Math.floor(ms / 60000) + ' 分钟前' : (ms / 3600000).toFixed(1) + ' 小时前';
+};
 const splitWakeNames = value => [...new Set(value.split(/[，,、;；\n]+/u).map(name => name.trim()).filter(Boolean))];
 const splitWakeReadings = value => value.split(/[，,]/u).map(reading => reading.trim());
+const displayReading = value => String(value || '').normalize('NFKC').toLowerCase().normalize('NFD')
+  .replace(/u\u0308/g, 'v').replace(/[\u0300\u0301\u0304\u030c\s'’-]/g, '').replace(/,/g, '，').replace(/([a-z])[0-5](?=[a-z，]|$)/g, '$1');
 const phaseNames = { idle: '空闲', preparing: '准备播放', playing: '正在播放', pausing: '正在暂停', paused: '已暂停',
   stopping: '正在停止', stopped: '已停止', completed: '本轮已结束', failed: '播放未完成' };
 const messageFor = (result, fallback) => {
@@ -33,13 +50,28 @@ const musicLayoutCss = `
 `;
 return function Panel({ settings = {}, draftSettings, setSettings, toast = () => {}, reload } = {}) {
   const [state, setState] = useState(null);
+  const historyHealth = state?.probe?.historyHealth;
+  const [listenerUnreachable, setListenerUnreachable] = useState(false);
+  const response = state?.probe?.response;
   const [busy, setBusy] = useState(false);
+  const [playbackBusy, setPlaybackBusy] = useState(false);
+  const [volumeBusy, setVolumeBusy] = useState(false);
+  const playbackLock = useRef(false);
+  const volumeLock = useRef(false);
+  const playbackRevision = useRef(0);
+  const applySnapshot = (result, revision) => setState(previous => revision === playbackRevision.current
+    ? result : { ...result, playback: previous?.playback });
   const [setupRoot, setSetupRoot] = useState('');
   const [networks, setNetworks] = useState([]);
   const onboarding = state?.onboarding;
   const needsSetup = Boolean(onboarding && !onboarding.complete);
   const features = onboarding?.features;
+  const [modelCheck, setModelCheck] = useState(null);
+  const checkingModel = features?.modelState === 'checking';
   const [connection, setConnection] = useState(null);
+  const [speakerVolume, setSpeakerVolume] = useState(null);
+  const [volumeDraft, setVolumeDraft] = useState('');
+  const [volumeMessage, setVolumeMessage] = useState('');
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginImageVersion, setLoginImageVersion] = useState(0);
   const [loginImageError, setLoginImageError] = useState(false);
@@ -72,13 +104,19 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
   const [selectedSongs, setSelectedSongs] = useState([]);
   const [songRemoval, setSongRemoval] = useState(null);
   const [batchVoice, setBatchVoice] = useState('');
-  const [batchGeneration, setBatchGeneration] = useState(null);
-  const batchControl = useRef(null);
+  const batchGeneration = state?.batchGeneration;
   const [draggingId, setDraggingId] = useState('');
   const [dropId, setDropId] = useState('');
   const dragRef = useRef(null);
   const [savedQuery, setSavedQuery] = useState('');
   const [songSort, setSongSort] = useState('');
+  const sortKey = sortPreferenceKey(playlistId, directoryId);
+  useEffect(() => { setSongSort(readSortPreference(sortKey)); }, [sortKey]);
+  const rememberSort = value => {
+    setSongSort(value);
+    try { localStorage.setItem(sortKey, value); }
+    catch { toast('本次已排序，但未能记住排序设置，请检查浏览器存储权限。'); }
+  };
   const [query, setQuery] = useState('');
   const [candidates, setCandidates] = useState([]);
   const [songId, setSongId] = useState('');
@@ -134,6 +172,7 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
   const showDaily = Boolean(dailyList && playlistId === dailyList.id);
   const showAll = playlistId === ALL_SONGS;
   const targetList = lists.find(list => list.id === targetListId) || lists[0];
+  const targetIds = new Set(activeList ? [] : targetList?.ids);
   const listDirty = Boolean(activeList && (listName !== activeList.name || JSON.stringify(listIds) !== JSON.stringify(activeList.ids)));
   const generating = state?.songs?.jobs?.some(pendingJob);
   const batchRunning = Boolean(batchGeneration?.running);
@@ -149,6 +188,7 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
   const matchedSongs = displayedSongs.map(row => ({
     row, entry: showAll ? entriesById.get(chosenVersions[row.id]) || row : row,
   })).filter(({ entry }) => {
+    if (!searchTerms.length) return true;
     const searchable = [entry.title, entry.artists, versionLabel(entry), entry.voice].join(' ').toLowerCase();
     return searchTerms.every(term => searchable.includes(term));
   });
@@ -169,7 +209,6 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
   const clearSelection = () => { setSelectedSongs([]); setSongRemoval(null); };
   useEffect(clearSelection, [playlistId, directoryId, savedQuery]);
   useEffect(() => { if (versionMenu) versionOptionsRef.current?.scrollIntoView({ block: 'nearest' }); }, [versionMenu]);
-  useEffect(() => () => { if (batchControl.current) batchControl.current.disposed = true; }, []);
   const loadOptions = async () => { const result = await call('/settings/options'); if (result.ok) setVoiceOptions(result.voices); };
   useEffect(() => {
     setLocalVoiceChecks({});
@@ -255,8 +294,7 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
     wakeAcknowledgement.trim() === wakeSaved?.acknowledgement;
   const wakeDirty = wakeDraft.names !== (wakeSaved?.names.join('，') || '') ||
     wakeDraft.readings !== wakeSavedReadings.current || wakeAcknowledgement.trim() !== (wakeSaved?.acknowledgement || '');
-  const uniqueWakeReadings = [...new Set(splitWakeReadings(wakeDraft.readings)
-    .map(reading => reading.toLowerCase().replace(/ü/g, 'v').replace(/\s+/g, ' ')).filter(Boolean))];
+  const uniqueWakeReadings = [...new Set(splitWakeReadings(wakeDraft.readings).map(displayReading).filter(Boolean))];
   const saveWake = async () => {
     const names = splitWakeNames(wakeDraft.names);
     const pronunciations = wakeDraft.readings.trim() ? splitWakeReadings(wakeDraft.readings) : names.map(() => '');
@@ -303,14 +341,16 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
   };
   const localTime = value => new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short' }).format(new Date(value));
   const loadLibrary = async () => {
+    const revision = playbackRevision.current;
     const result = await call('/songs/check', {});
     if (!result.ok) { toast(messageFor(result, '歌曲库读取未完成，请检查保存目录后重试。')); return; }
-    setState(result);
+    applySnapshot(result, revision);
     setTargetListId(result.playlists?.[0]?.id || '');
   };
   useEffect(() => {
+    const revision = playbackRevision.current;
     call('/status').then(async result => {
-      setState(result);
+      applySnapshot(result, revision);
       if (result.onboarding && !result.onboarding.complete) return;
       loadWake().catch(() => toast('称呼读取未完成，请刷新页面。'));
       await loadLibrary();
@@ -359,29 +399,41 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
     return () => clearInterval(timer);
   }, [reminders?.some(item => item.state === 'active')]);
   useEffect(() => {
-    if (batchRunning || (!generating && !['preparing', 'playing'].includes(state?.playback?.phase) && !state?.listener?.enabled && !loginPending)) return;
+    if (busy || playbackBusy || (!checkingModel && !batchRunning && !generating && !['preparing', 'playing'].includes(state?.playback?.phase) && !state?.listener?.enabled && !loginPending)) return;
     let active = true;
     const timer = setInterval(async () => {
       try {
+        const revision = playbackRevision.current;
         const result = await call('/status');
-        if (active) { setState(result); setLoginStatusError(''); }
-      } catch { if (active && loginPending) setLoginStatusError('暂时无法获取登录状态，正在重试。'); }
+        if (!result?.ok) throw Error('status unavailable');
+        if (active) { applySnapshot(result, revision); setListenerUnreachable(false); setLoginStatusError(''); }
+      } catch {
+        if (active && state?.listener?.enabled) setListenerUnreachable(true);
+        if (active && loginPending) setLoginStatusError('暂时无法获取登录状态，正在重试。');
+      }
     }, 1500);
     return () => { active = false; clearInterval(timer); };
-  }, [batchRunning, generating, state?.playback?.phase, state?.listener?.enabled, loginPending]);
+  }, [busy, playbackBusy, checkingModel, batchRunning, generating, state?.playback?.phase, state?.listener?.enabled, loginPending]);
   useEffect(() => {
-    if (busy || batchRunning || !directories.length) return;
+    if (busy || playbackBusy || batchRunning || !directories.length) return;
     let active = true;
-    const timer = setInterval(() => { call('/songs/directories').then(result => { if (active && result.ok) setState(result); }).catch(() => {}); }, 10000);
+    const timer = setInterval(() => { const revision = playbackRevision.current;
+      call('/songs/directories').then(result => { if (active && result.ok) applySnapshot(result, revision); }).catch(() => {}); }, 10000);
     return () => { active = false; clearInterval(timer); };
-  }, [busy, batchRunning, directories.length]);
-  const run = async (path, body) => {
-    setBusy(true);
+  }, [busy, playbackBusy, batchRunning, directories.length]);
+  const run = async (path, body, playerControl = false) => {
+    if (playerControl && playbackLock.current) return;
+    if (playerControl) { playbackLock.current = true; playbackRevision.current++; setPlaybackBusy(true); }
+    else setBusy(true);
+    const revision = playbackRevision.current;
+    const update = result => setState(previous => playerControl
+      ? { ...previous, playback: result.playback || previous?.playback, connected: result.connected ?? previous?.connected }
+      : revision === playbackRevision.current ? result : { ...result, playback: previous?.playback });
     try { const result = await call(path, body);
-      if (typeof result.playback === 'object' || result.listener) setState(result);
+      if (typeof result.playback === 'object' || result.listener) update(result);
       else {
         if (path === '/speaker/check') setConnection(result);
-        try { setState(await call('/status')); }
+        try { update(await call('/status')); }
         catch {
           toast(result.ok ? '操作已完成，但状态刷新未完成。请刷新查看，避免重复提交。' : messageFor(result, '操作未完成，请刷新面板后重试。'));
           return result;
@@ -389,7 +441,22 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
       }
       toast(messageFor(result, result.ok ? '已完成' : '操作未完成，请刷新面板后重试。')); return result;
     } catch { toast('操作未完成，请刷新状态。'); }
-    finally { setBusy(false); }
+    finally { if (playerControl) { playbackLock.current = false; setPlaybackBusy(false); } else setBusy(false); }
+  };
+  const runPlayback = (path, body) => run(path, body, true);
+  const changeVolume = async (write = false) => {
+    if (volumeLock.current) return;
+    volumeLock.current = true; setVolumeBusy(true);
+    try {
+      const result = await call(write ? '/speaker/volume/set' : '/speaker/volume/get', write ? { volume: Number(volumeDraft) } : {});
+      const readable = result.ok && Number.isInteger(result.volume);
+      setSpeakerVolume(readable ? result.volume : null);
+      if (readable) setVolumeDraft(String(result.volume));
+      setVolumeMessage(messageFor(result, result.ok ? '已读取音箱音量。' : '音量操作未完成，请检查登录与连接。'));
+    } catch {
+      setSpeakerVolume(null);
+      setVolumeMessage('音量操作结果未确认，请读取音量后再试。');
+    } finally { volumeLock.current = false; setVolumeBusy(false); }
   };
   const openList = list => {
     if (busy) return;
@@ -397,7 +464,7 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
     setDirectoryId('');
     setPlaylistId(list?.id || ALL_SONGS); setListName(list?.name || ''); setListIds([...(list?.ids || [])]);
     if (list && list.id !== dailyList?.id) setTargetListId(list.id);
-    setSavedQuery(''); setSongSort(''); clearSelection(); setChosenVersions({}); setVersionMenu(''); dragRef.current = null; setDraggingId(''); setDropId('');
+    setSavedQuery(''); clearSelection(); setChosenVersions({}); setVersionMenu(''); dragRef.current = null; setDraggingId(''); setDropId('');
   };
   const chooseDirectory = id => {
     if (busy || listDirty) { toast('请先保存或取消当前歌单修改。'); return; }
@@ -460,14 +527,23 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
     addSongRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
   const resetList = () => { if (activeList) { clearSelection(); setListName(activeList.name); setListIds([...activeList.ids]); } };
-  const reorder = (id, target) => {
-    if (busy || !activeList || id === target) return;
+  const reorder = async (id, target) => {
+    if (busy || listDirty || !activeList || id === target) return;
     const from = listIds.indexOf(id), to = listIds.indexOf(target);
     if (from < 0 || to < 0) return;
+    const previous = [...listIds];
+    const revision = playbackRevision.current;
     const next = [...listIds]; next.splice(from, 1); next.splice(to, 0, id); setListIds(next);
+    setBusy(true);
+    try {
+      const result = await call('/songs/playlist/update', { id: activeList.id, ids: next, expectedIds: previous });
+      if (!result.ok) { setListIds(previous); toast(messageFor(result, '排序未保存，已恢复原顺序，请刷新后重试。')); return; }
+      applySnapshot(result, revision); setListIds(result.playlist.ids); toast('歌单顺序已保存。');
+    } catch { setListIds(previous); toast('未能确认排序是否保存，请刷新查看。'); }
+    finally { setBusy(false); }
   };
   const startDrag = (event, id) => {
-    if (busy || !activeList || event.button !== 0) return;
+    if (busy || listDirty || !activeList || event.button !== 0) return;
     dragRef.current = { id, listId: activeList.id, pointerId: event.pointerId,
       startX: event.clientX, startY: event.clientY, moved: false, target: '' };
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -514,6 +590,7 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
     setSongRemoval({ songs: removable, skipped, multiple });
   };
   const confirmRemoval = async () => {
+    const revision = playbackRevision.current;
     const { songs, skipped } = songRemoval;
     if (activeList) {
       const ids = new Set(songs.map(entry => entry.id));
@@ -530,7 +607,7 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
         try {
           const result = await call('/songs/delete', { id: entry.id, directoryId });
           if (!result.ok) { failures.push(entry.title + '：' + messageFor(result, '删除未完成，请检查歌曲是否正在播放。')); continue; }
-          setState(result);
+          applySnapshot(result, revision);
           deleted++;
         } catch { failures.push(entry.title + '：未能确认删除结果，请刷新曲库'); }
       }
@@ -539,67 +616,13 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
     } finally { clearSelection(); setBusy(false); }
   };
   const generateBatch = async mode => {
-    if (busy || batchControl.current || !visibleEntries.length) return;
-    const voice = mode === 'cover' ? currentBatchVoice : '';
-    const localCover = voice.startsWith('local:');
-    const control = { stop: false, disposed: false };
-    batchControl.current = control;
-    const progress = { label: mode === 'original' ? '全部本地生成' : '全部音色生成', total: visibleEntries.length,
-      running: true, current: '', succeeded: 0, failed: 0, skipped: 0, details: [] };
-    const publish = () => {
-      if (!control.disposed) setBatchGeneration({ ...progress, stopping: control.stop, details: [...progress.details] });
-    };
-    const skip = (entry, message) => { progress.skipped++; progress.details.push(entry.title + '：' + message); };
-    const fail = (entry, message) => { progress.failed++; progress.details.push(entry.title + '：' + message); };
-    const scheduled = new Set();
-    publish();
-    try {
-      for (const entry of visibleEntries) {
-        if (control.stop || control.disposed) break;
-        if (entry.available === false) { skip(entry, '歌曲不可用'); continue; }
-        if (modeOf(entry) === 'local' && mode === 'original') { skip(entry, '已有本地音频'); continue; }
-        if (!/^\d{1,20}$/.test(entry.sourceId || '')) { skip(entry, '没有可用于生成的网易云版本'); continue; }
-        const pitch = mode === 'cover' ? (entry.pitch ?? 0) : 0;
-        if (localCover && pitch !== 0) { skip(entry, '本地整曲音色仅支持原调，请先切换到原调版本'); continue; }
-        const key = entry.sourceId + ':' + pitch;
-        if (scheduled.has(key)) { skip(entry, '本批已有相同目标版本'); continue; }
-        scheduled.add(key);
-        progress.current = entry.title;
-        publish();
-        const result = await call('/songs/generate', { songId: entry.sourceId, pitch, mode, voice, play: false });
-        if (control.disposed) break;
-        if (!result.ok) { fail(entry, messageFor(result, '未能提交生成，请检查音色与歌曲版本。')); continue; }
-        setState(result);
-        const initial = result.job;
-        if (initial?.reused && initial.state === 'ready') { skip(entry, '目标版本已存在'); continue; }
-        let job = initial;
-        while (pendingJob(job) && !control.disposed) {
-          await new Promise(resolve => setTimeout(resolve, 1500));
-          if (control.disposed) break;
-          const snapshot = await call('/status');
-          if (control.disposed) break;
-          if (!snapshot.ok) throw new Error();
-          setState(snapshot);
-          job = snapshot.songs?.jobs?.find(item => item.id === initial.id);
-        }
-        if (control.disposed) break;
-        if (job?.state === 'ready') progress.succeeded++;
-        else if (job?.state === 'failed') fail(entry, messageFor(job.error, '生成未完成，请检查任务中的处理阶段。'));
-        else throw new Error();
-      }
-    } catch {
-      progress.error = '未能确认' + (progress.current ? '《' + progress.current + '》' : '当前歌曲') + '的结果，已停止提交后续任务。';
-    } finally {
-      progress.running = false;
-      progress.current = '';
-      batchControl.current = null;
-      publish();
-    }
+    if (busy || batchRunning || !visibleEntries.length) return;
+    await run('/songs/batch/start', { ids: visibleEntries.map(entry => entry.id), mode,
+      voice: mode === 'cover' ? currentBatchVoice : '' });
   };
-  const stopBatch = () => {
-    if (!batchControl.current) return;
-    batchControl.current.stop = true;
-    setBatchGeneration(previous => ({ ...previous, stopping: true }));
+  const stopBatch = async () => {
+    if (busy || !batchGeneration?.running) return;
+    await run('/songs/batch/stop', { id: batchGeneration.id });
   };
   const openSingingSettings = () => rootRef.current?.closest('.ab-root')?.querySelector('.ab-hero')
     ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -615,8 +638,8 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
       'aria-label': '加入目标歌单', onChange: event => setTargetListId(event.target.value) },
       !lists.length ? h('option', { value: '' }, '请先创建歌单') :
         lists.map(list => h('option', { key: list.id, value: list.id }, list.name))));
-  const batchProcessed = batchGeneration ? batchGeneration.succeeded + batchGeneration.failed + batchGeneration.skipped : 0;
-  const queueDisabled = busy || batchRunning || !visibleSongs.length;
+  const batchProcessed = batchGeneration ? batchGeneration.succeeded + batchGeneration.failed + batchGeneration.skipped + (batchGeneration.cancelled || 0) : 0;
+  const queueDisabled = busy || batchRunning || batchGeneration?.needsDecision || batchGeneration?.blocked || !visibleSongs.length;
 
   const setupNotice = needsSetup && h('div', { className: 'ab-note err', role: 'alert',
     style: { color: '#c5222e', fontWeight: 600 } },
@@ -636,9 +659,33 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
   return h('div', { ref: rootRef, className: 'ab-grid xiaoai-panel' },
     setupNotice,
     h(ui.Card, { title: needsSetup ? '首次配置 · 2. 小爱音箱连接' : '小爱音箱',
-      desc: '打开开关后，可以用设定的称呼和小爱对话。',
-      right: h(ui.Switch, { on: Boolean(state?.listener?.enabled), disabled: busy || loginPending || needsSetup || features?.dialogue === false || !state,
+      desc: '称呼应答使用已准备的语音，不依赖模型会话或曲库加载；提问对话仍需配置模型和语音。',
+      right: h(ui.Switch, { on: Boolean(state?.listener?.enabled), disabled: busy || loginPending || needsSetup || voiceOptions?.dialogue?.configured === false || !state,
         title: '小爱音响接入开关', onChange: on => run(on ? '/speaker/listener/start' : '/speaker/end', {}) }) },
+      h('p', { className: 'ab-small ab-muted' }, '遇到问题时，可以试试重载小爱音箱插件。请等播放和生成结束后再重载。'),
+      h('div', { className: 'ab-note', 'aria-label': '唤醒与应答状态' },
+        h('strong', null, state?.listener?.enabled && listenerUnreachable ? '暂时连不上插件，无法确认监听状态'
+          : state?.listener?.active ? (state.listener.audioReady === false ? '云端监听正常，音频传输不可用' : '基础监听运行中') : state?.listener?.starting ? '正在连接语音入口'
+          : state?.listener?.enabled ? '接入已开启，当前未在监听' : '接入未开启'),
+        state?.listener?.audioReady === false && !listenerUnreachable && h('p', { className: 'ab-small', role: 'alert' },
+          '所选网卡「' + (settings.networkInterface || '未选择') + '」未连接或没有唯一的 IPv4 地址。请连接音箱所在的网络。恢复后请重新说口令，不会补播。'),
+        state?.listener?.retrySeconds > 0 && !listenerUnreachable && h('p', { className: 'ab-small' }, state.listener.retrySeconds + ' 秒后自动重连。'),
+        h('p', { className: 'ab-small' }, '最近成功读取云端记录：' + ageText(historyHealth?.lastSuccessAt) +
+          '；最近云端语音记录：' + ageText(historyHealth?.lastRecordAt)),
+        historyHealth && h('p', { className: 'ab-small' }, (state?.listener?.active ? '近 5 分钟（本轮接入）' : '接入停止时的 5 分钟窗口') + '读取成功 ' + historyHealth.recentSuccesses +
+          ' 次，失败 ' + historyHealth.recentFailures + ' 次；连续失败 ' + historyHealth.consecutiveFailures + ' 次' +
+          (Number.isFinite(historyHealth.lastReadMs) ? '；最近读取耗时 ' + durationText(historyHealth.lastReadMs) : '')),
+        historyHealth?.lastFailureAt && h('p', { className: 'ab-small' }, '最近一次云端读取失败：' + ageText(historyHealth.lastFailureAt) +
+          (state.probe.lastHistoryFailure?.serviceCode !== undefined ? '，服务返回 ' + state.probe.lastHistoryFailure.serviceCode : '')),
+        state?.probe?.lastError && h('p', { className: 'ab-small', role: 'alert' }, '最近处理提示：' + state.probe.lastError),
+        h('p', { className: 'ab-small', role: 'status' }, response
+          ? (response.kind === 'wake' ? '最近称呼应答：' : '最近对话应答：') + (responseStages[response.stage] || '处理中') +
+            (response.failedStage ? '（' + (responseStages[response.failedStage] || '未知阶段') + '）' : '') +
+            (Number.isFinite(response.totalMs) ? '；收到后共用时 ' + durationText(response.totalMs)
+              : '；当前阶段已用时 ' + durationText(Math.max(0, Date.now() - response.updatedAt)))
+          : '本轮尚未开始语音应答。'),
+        response && h('p', { className: 'ab-small ab-muted' }, '记录时间至接收：' + durationText(response.recordAgeMs) +
+          '；' + Object.entries(response.timings || {}).map(([stage, ms]) => (responseStages[stage] || stage) + ' ' + durationText(ms)).join('；'))),
       h(ui.Row, { label: '模块资料位置', hint: '歌单、称呼、提醒和会话资料保存在这里。歌曲目录可在下方“音乐目录”中单独管理。' },
         h('span', null, state?.storage?.root || config.resourceRoot || '读取中')),
       !needsSetup && h('details', null, h('summary', { style: { cursor: 'pointer', margin: '10px 0' } }, '数据管理（复制核验）'),
@@ -680,7 +727,7 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
               finally { setBusy(false); }
             } }, device.supported ? '选择此音箱' : '暂不支持')))),
         login?.phase === 'waiting' && h('p', { className: 'ab-small ab-muted' }, '扫码后在手机上确认。验证通过后会自动保存登录信息。')),
-      connection && h('p', { className: 'ab-small' }, connection.ok && connection.historyReadable ? '登录与连接正常，语音记录可读。' : messageFor(connection, '连接检查未通过，请检查音箱登录与所选网卡。')),
+      connection && h('p', { className: 'ab-small' }, connection.ok && connection.historyReadable ? '上次检查时小米登录有效，云端语音记录可读。' : messageFor(connection, '连接检查未通过，请检查音箱登录与所选网卡。')),
       h(ui.Row, { label: '音箱所在电脑网卡', hint: '选择与音箱在同一局域网的网卡，保存后再扫码。' },
         needsSetup && networks.length > 0 && h('select', { className: 'ab-input', 'aria-label': '可用网卡', value: config.networkInterface || '', disabled: busy, onChange: event => field('networkInterface', event.target.value) },
           h('option', { value: '' }, '请选择网卡'), ...networks.map(item => h('option', { key: item.name, value: item.name }, item.name + ' · ' + item.addresses.join('、')))), h('input', { className: 'ab-input', value: config.networkInterface || '',
@@ -708,7 +755,7 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
     h(ui.Card, { title: needsSetup ? '首次配置 · 3. 语音称呼' : '语音称呼' },
       h(ui.Row, { label: '主要称呼', hint: '多个称呼用逗号分隔，同音字也能识别。开启接入后，先说“小爱同学”，再说“' + (wakeSaved?.names?.[0] || '小伴') + '，暂停播放”。' },
         h('textarea', { className: 'ab-textarea', rows: 2, value: wakeDraft.names, disabled: busy, 'aria-label': '主要称呼', onChange: e => updateWakeNames(e.target.value) })),
-      h(ui.Row, { label: '主要称呼读音', hint: '自动生成并去重，每组用逗号分隔。' },
+      h(ui.Row, { label: '主要称呼读音' },
         h('output', { 'aria-label': '去重后的主要称呼读音', style: { display: 'block', overflowWrap: 'anywhere' } }, uniqueWakeReadings.join('，')),
         h('details', { style: { marginTop: 8 } },
           h('summary', null, '手动修正多音字'),
@@ -729,13 +776,13 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
       recognitionError && h('p', { role: 'alert', className: 'ab-note err' }, recognitionError),
       recognition && h('div', { className: 'ab-note', 'aria-label': '识别日志' },
         h('p', null, recognition.message),
-        h('p', null, recognition.listenerActive ? '当前语音接入已开启。' : '当前语音接入未开启；读取日志不会开启接入。'),
+        h('p', null, recognition.listenerActive ? (recognition.audioReady === false ? '读取时云端监听正常，音频传输不可用。' : '读取时云端监听正常。') : '读取时未确认监听正常。读取日志不会开启接入。'),
         !recognition.records.length && h('p', null, '小米云端未返回最近识别记录。'),
         ...recognition.records.map((item, index) => h('div', { key: index, style: { marginBottom: 12, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } },
           h('div', null, new Date(item.time).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) + '（北京时间）'),
           h('div', null, '识别文字：' + item.text),
-          h('div', null, '句首读音：' + item.heardPinyin + '；目标读音：' + item.targetPinyin),
-          h('div', null, item.matched ? '按当前称呼：已命中' : '按当前称呼：未命中'),
+          h('div', null, (item.skippedPrefix ? '重复点歌，跳过前 ' + item.skippedPrefix + ' 个字。称呼读音：' : '句首读音：') + displayReading(item.heardPinyin) + '；目标读音：' + displayReading(item.targetPinyin)),
+          h('div', null, item.matched ? '按当前规则复核：符合称呼条件' : '按当前规则复核：不符合称呼条件'),
           h('div', null, '处理结果：' + item.outcome))),
         h(ui.Btn, { small: true, onClick: () => setRecognition(null) }, '收起日志')),
       h(ui.Row, { label: '称呼应答', hint: '只说称呼时播报这句话。留空使用默认的“我在”。保存后可在电脑上试听。' },
@@ -795,9 +842,23 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
             (currentEntry ? ' · ' + currentEntry.title + ' · ' + (currentEntry.voiceLabel || currentEntry.voice) : state?.playback?.current === 'sister-dialogue' ? ' · 音箱对话'
             : state?.playback?.current?.startsWith('family-reminder:') ? ' · 定时提醒' : '') +
           (state?.playback?.playlist ? ' · ' + (state.playback.playlist.index + 1) + '/' + state.playback.playlist.total : '')),
-        h(ui.Btn, { small: true, disabled: busy, onClick: () => run('/songs/pause', {}) }, '暂停播放'),
-        h(ui.Btn, { small: true, disabled: busy || !state?.playback?.playlist, onClick: () => run('/songs/next', {}) }, '下一首'),
-        h(ui.Btn, { small: true, disabled: busy, onClick: () => run('/songs/stop', {}) }, '停止播放')),
+        h(ui.Btn, { small: true, disabled: playbackBusy, onClick: () => runPlayback('/songs/pause', {}) }, '暂停播放'),
+        h(ui.Btn, { small: true, disabled: playbackBusy || !state?.playback?.playlist, onClick: () => runPlayback('/songs/next', {}) }, '下一首'),
+        h(ui.Btn, { small: true, disabled: playbackBusy, onClick: () => runPlayback('/songs/stop', {}) }, '停止播放')),
+      h(ui.Row, { label: '小爱音箱音量', hint: '0–100%，拖动或输入后点击「设置音量」生效。0% 为静音。' },
+        h('div', { style: flex },
+          h('span', { className: 'ab-small' }, speakerVolume === null ? '当前音量未读取' : '最近读取：' + speakerVolume + '%'),
+          h('input', { type: 'range', min: 0, max: 100, step: 1, value: volumeDraft || 0,
+            'aria-label': '小爱音箱音量滑块', disabled: volumeBusy || connectionDirty || loginPending,
+            onChange: event => setVolumeDraft(event.target.value) }),
+          h('input', { className: 'ab-input', type: 'number', min: 0, max: 100, step: 1, value: volumeDraft,
+            style: { width: 80 }, 'aria-label': '小爱音箱音量百分比', placeholder: '0–100',
+            disabled: volumeBusy || connectionDirty || loginPending, onChange: event => setVolumeDraft(event.target.value) }),
+          h(ui.Btn, { small: true, disabled: volumeBusy || connectionDirty || loginPending, onClick: () => changeVolume() }, '读取音量'),
+          h(ui.Btn, { small: true, disabled: volumeBusy || connectionDirty || loginPending || volumeDraft.trim() === '' ||
+            !Number.isInteger(Number(volumeDraft)) || Number(volumeDraft) < 0 || Number(volumeDraft) > 100,
+            onClick: () => changeVolume(true) }, '设置音量')),
+        volumeMessage && h('p', { className: 'ab-small', role: 'status' }, volumeMessage)),
       state?.playback?.error && h('p', { className: 'ab-note err', role: 'alert' },
         messageFor(state.playback.error, '未能播放歌曲，请检查音箱是否在线以及电脑与音箱的网络连接。')),
       h('div', { style: { ...flex, padding: '12px 0' } },
@@ -879,16 +940,24 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
           !showDaily && localVoiceHint(currentBatchVoice),
           h('p', { className: 'ab-small ab-muted' }, showDaily
             ? '每天从可播放的全部歌曲中随机抽取最多 20 首，同一首歌只选一个版本。'
-            : '批量操作处理当前筛选结果。切换音色只使用已保存版本，缺少对应版本时跳过。'),
-          batchGeneration && h('div', { className: 'ab-note', style: { marginTop: 10 } },
+            : '批量操作处理当前筛选结果。刷新或切换页面不会中断批量生成。切换音色只使用已保存版本，缺少对应版本时跳过。'),
+          batchGeneration?.error && h('p', { className: 'ab-note err', role: 'alert' }, batchGeneration.error),
+          batchGeneration?.id && h('div', { className: 'ab-note', style: { marginTop: 10 } },
             h('div', { style: flex },
               h('span', { role: 'status', className: 'ab-small', style: { flex: '1 1 230px', overflowWrap: 'anywhere' } },
                 batchGeneration.label + ' · ' + batchProcessed + '/' + batchGeneration.total +
                 ' · 成功 ' + batchGeneration.succeeded + ' · 失败 ' + batchGeneration.failed + ' · 跳过 ' + batchGeneration.skipped +
+                (batchGeneration.cancelled ? ' · 已取消 ' + batchGeneration.cancelled : '') +
                 (batchGeneration.current ? ' · 正在处理《' + batchGeneration.current + '》' : '') +
                 (batchGeneration.stopping ? (batchRunning ? ' · 正在等待当前歌曲结束' : ' · 已停止后续任务') : '')),
-              batchRunning && h(ui.Btn, { small: true, disabled: batchGeneration.stopping, onClick: stopBatch }, '停止后续任务')),
-            batchGeneration.error && h('p', { className: 'ab-small', role: 'alert' }, batchGeneration.error),
+              batchRunning && h(ui.Btn, { small: true, disabled: busy || batchGeneration.stopping, onClick: stopBatch }, '停止后续任务'),
+              batchGeneration.canResume && h(ui.Btn, { small: true, disabled: busy, onClick: () => run('/songs/batch/resume', { id: batchGeneration.id }) }, '继续剩余任务'),
+              batchGeneration.canRetry && h(ui.Btn, { small: true, disabled: busy, onClick: () => run('/songs/batch/retry', { id: batchGeneration.id }) }, '重试全部失败项'),
+              batchGeneration.needsDecision && h(ui.Btn, { small: true, disabled: busy, onClick: () => run('/songs/batch/dismiss', { id: batchGeneration.id }) }, '结束本批')),
+            batchGeneration.canResume && h('p', { className: 'ab-small' }, '还有 ' + batchGeneration.pendingCount + ' 首待继续。重启后不会自动生成；继续时使用本批保存的音色和变调，并先检查已有成品。'),
+            batchGeneration.canRetry && h('div', { 'aria-label': '失败任务重试' }, ...(batchGeneration.failedItems || []).map(item =>
+              h('div', { key: item.itemId, style: flex }, h('span', null, item.title + '：' + item.message),
+                h(ui.Btn, { small: true, disabled: busy, onClick: () => run('/songs/batch/retry', { id: batchGeneration.id, itemId: item.itemId }) }, '仅重试《' + item.title + '》')))),
             batchGeneration.details.length > 0 && h('details', { className: 'ab-small', style: { marginTop: 6 } },
               h('summary', null, '失败和跳过详情'),
               h('ul', { style: { maxHeight: 160, overflowY: 'auto' } }, ...batchGeneration.details.map((message, index) =>
@@ -913,7 +982,7 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
             h('input', { className: 'ab-input', style: listInput, value: savedQuery, placeholder: '搜索歌名、歌手、原曲或翻唱音色',
               'aria-label': '搜索已保存歌曲', disabled: busy, onChange: event => { setSavedQuery(event.target.value); setVersionMenu(''); } }),
             h('select', { className: 'ab-input', style: compactInput, 'aria-label': '歌曲排序', value: songSort, disabled: busy,
-              onChange: event => { setSongSort(event.target.value); setVersionMenu(''); endDrag(); } },
+              onChange: event => { rememberSort(event.target.value); setVersionMenu(''); endDrag(); } },
               h('option', { value: '' }, '默认顺序'),
               h('option', { value: 'time' }, '时间排序 · 最新在前'),
               h('option', { value: 'title' }, '字母排序 · 歌名'),
@@ -924,17 +993,17 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
                 onChange: event => changeSelection(event.target.checked ? visibleSongs.map(({ row }) => row.id) : []),
                 style: checkboxSize }), '全选当前结果')),
           h('div', { className: 'xiaoai-song-actions', style: { ...flex, marginTop: 8 } },
-            showDaily && h(ui.Btn, { small: true, disabled: busy || !dailyList.ids.length,
-              onClick: () => run('/songs/playlist/play', { id: dailyList.id, mode: 'sequential' }) }, '小爱播放今日歌单'),
+            showDaily && h(ui.Btn, { small: true, disabled: playbackBusy || !dailyList.ids.length,
+              onClick: () => runPlayback('/songs/playlist/play', { id: dailyList.id, mode: 'sequential' }) }, '小爱播放今日歌单'),
             !activeList && h(ui.Btn, { small: true, disabled: busy || !visibleSongs.length,
               onClick: () => startLocal(visibleEntries.filter(entry => entry.available !== false).map(entry => entry.id)) }, '本地顺序播放'),
             !activeList && h(ui.Btn, { small: true, disabled: busy || !visibleSongs.length,
               onClick: () => startLocal(visibleEntries.filter(entry => entry.available !== false).map(entry => entry.id), true) }, '本地随机播放'),
             activeList ? h(React.Fragment, null,
-              h(ui.Btn, { small: true, disabled: busy || listDirty || !activeList.ids.length,
-                onClick: () => run('/songs/playlist/play', { id: activeList.id, mode: 'sequential' }) }, '小爱顺序播放'),
-              h(ui.Btn, { small: true, disabled: busy || listDirty || !activeList.ids.length,
-                onClick: () => run('/songs/playlist/play', { id: activeList.id, mode: 'random' }) }, '小爱随机播放'),
+              h(ui.Btn, { small: true, disabled: playbackBusy || listDirty || !activeList.ids.length,
+                onClick: () => runPlayback('/songs/playlist/play', { id: activeList.id, mode: 'sequential' }) }, '小爱顺序播放'),
+              h(ui.Btn, { small: true, disabled: playbackBusy || listDirty || !activeList.ids.length,
+                onClick: () => runPlayback('/songs/playlist/play', { id: activeList.id, mode: 'random' }) }, '小爱随机播放'),
               h(ui.Btn, { small: true, disabled: busy || listDirty || !activeList.ids.length,
                 onClick: () => startLocal(activeList.ids) }, '本地顺序播放'),
               h(ui.Btn, { small: true, disabled: busy || listDirty || !activeList.ids.length,
@@ -950,8 +1019,8 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
             !showDaily && h(ui.Btn, { small: true, disabled: busy || batchRunning, onClick: () => askRemoval(selectedEntries, true) },
               showAll ? '批量删除' : '批量移出'),
             h(ui.Btn, { small: true, disabled: busy, onClick: clearSelection }, '清空选择')),
-          activeList && h('p', { className: 'ab-small ab-muted' }, listDirty ? '有未保存修改，保存后生效。'
-            : '按住歌曲左侧 ⠿ 拖拽排序；也可聚焦拖动柄后用上下方向键调整。移出歌单会保留音频。'),
+          activeList && h('p', { className: 'ab-small ab-muted' }, listDirty ? '有未保存修改，请先保存，再拖动排序。'
+            : '拖动排序后自动保存；也可聚焦拖动柄后用上下方向键调整。移出歌单会保留音频。'),
           songRemoval && h('div', { className: showAll ? 'ab-note err' : 'ab-note', role: 'group',
             'aria-label': showAll ? '删除歌曲确认' : '移出歌单确认', style: { marginTop: 12 } },
             h('p', null, showAll
@@ -976,7 +1045,7 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
               h('label', { style: checkboxArea },
                 h('input', { type: 'checkbox', 'aria-label': '选择：' + entry.title, checked: selectedSongIds.has(row.id),
                   disabled: busy, onChange: event => toggleSong(row.id, event.target.checked), style: checkboxSize })),
-              activeList && !songSort && h('button', { type: 'button', className: 'ab-btn', disabled: busy,
+              activeList && !songSort && h('button', { type: 'button', className: 'ab-btn', disabled: busy || listDirty,
                 title: '拖动排序：' + entry.title, 'aria-label': '拖动排序：' + entry.title,
                 onPointerDown: event => startDrag(event, entry.id), onPointerMove: moveDrag, onPointerUp: finishDrag,
                 onPointerCancel: endDrag, onLostPointerCapture: endDrag,
@@ -998,8 +1067,8 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
               h('div', { className: 'xiaoai-track-actions', style: { ...flex, gap: 6, minWidth: 0, maxWidth: '100%' } },
                 Number.isFinite(entry.duration) && h('span', { className: 'ab-small ab-muted' },
                   Math.floor(Math.round(entry.duration) / 60) + ':' + String(Math.round(entry.duration) % 60).padStart(2, '0')),
-                h(ui.Btn, { small: true, disabled: busy || entry.available === false, title: '小爱播放' + entry.title,
-                  onClick: () => run('/songs/play', { id: entry.id }) }, '小爱播放'),
+                h(ui.Btn, { small: true, disabled: playbackBusy || entry.available === false, title: '小爱播放' + entry.title,
+                  onClick: () => runPlayback('/songs/play', { id: entry.id }) }, '小爱播放'),
                 h(ui.Btn, { small: true, disabled: busy || entry.available === false, title: '本地播放' + entry.title,
                   onClick: () => startLocal([entry.id]) }, '本地播放'),
                 !showDaily && h(ui.Btn, { small: true, disabled: busy || modeOf(entry) === 'local', 'aria-expanded': versionMenu === row.id,
@@ -1007,8 +1076,8 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
                 activeList ? h(ui.Btn, { small: true, disabled: busy, title: '移出' + entry.title,
                   onClick: () => setListIds(listIds.filter(id => id !== entry.id)) }, '移出')
                   : h(React.Fragment, null,
-                    h(ui.Btn, { small: true, disabled: busy || entry.available === false || !targetList || targetList.ids.includes(entry.id),
-                      title: '加入' + entry.title, onClick: () => addToList([entry]) }, targetList?.ids.includes(entry.id) ? '已加入' : '加入歌单'),
+                    h(ui.Btn, { small: true, disabled: busy || entry.available === false || !targetList || targetIds.has(entry.id),
+                      title: '加入' + entry.title, onClick: () => addToList([entry]) }, targetIds.has(entry.id) ? '已加入' : '加入歌单'),
                     !showDaily && h(ui.Btn, { small: true, disabled: busy || batchRunning || !canDelete(entry),
                       title: readOnly(entry) ? '外部目录只读；删除主目录副本请先选择新增歌曲保存目录' : '删除' + entry.title,
                       onClick: () => askRemoval([entry]) }, '删除'))),
@@ -1088,9 +1157,25 @@ return function Panel({ settings = {}, draftSettings, setSettings, toast = () =>
       reminders && !reminderError && !reminders.some(item => item.state === 'active') && h('p', { className: 'ab-small ab-muted' }, '还没有待执行的提醒。')),
     onboarding && h(ui.Card, { title: needsSetup ? '首次配置 · 4. 功能检查与完成' : '功能配置状态',
       desc: '按需配置功能。原曲播放不要求翻唱音色。这里检查配置，不会试播音箱。' },
+      h('p', { className: 'ab-small' }, '对话模型 · ' + (features?.modelLabel ? features.modelLabel + ' · ' : '') + ({
+        checking: '正在核实模型…',
+        fallback: '原' + (features?.modelReason === 'unavailable' ? '服务未注册' : '模型不可用') + '，小爱临时使用 DSH 默认模型。原模型恢复后自动切回。',
+        missing: '尚未选择模型', unavailable: '服务未注册，请在 AuraBot 重新选择可用模型',
+        invalid: '模型与服务不匹配，请在 AuraBot 重新选择模型', registered: '服务已注册，具体模型待核实',
+        resolved: 'DSH 已识别模型，实际应答请使用静音检查', unknown: '暂时无法核实模型，请使用静音检查',
+      }[features?.modelState] || '待检查')),
+      !needsSetup && h(ui.Btn, { small: true, disabled: busy || state?.companion?.session?.busy, onClick: async () => {
+        setModelCheck({ label: features?.modelLabel, message: '正在请求模型查询曲库…' });
+        const result = await run('/companion/session/check', {});
+        setModelCheck({ label: features?.modelLabel, message: result?.ok && result.catalogVerified && result.sessionToolCalls > 0
+          ? '本次静音检查通过，模型已查询曲库并正确回答数量。'
+          : result?.ok ? '本轮未能确认曲库调用。' : messageFor(result, '静音检查未完成，请稍后重试。') });
+      } }, '静音检查模型与曲库'),
+      !needsSetup && h('p', { className: 'ab-small ab-muted' }, '会在家庭会话中请求当前模型，只读查询曲库数量，不播放。'),
+      !needsSetup && modelCheck && modelCheck.label === features?.modelLabel && h('p', { className: 'ab-small', role: 'status' }, modelCheck.message),
       ...[['original', '原曲搜索与保存', '请配置表达 → 翻唱 → 网易云'],
         ['dialogue', '语音对话与提醒', '需要当前模型及表达 → 语音'], ['singing', '翻唱', '需要表达 → 翻唱中的音色及生成环境']].map(([key, name, guide]) =>
-        h('p', { key, className: 'ab-small' }, name + '：' + (features?.[key] ? '已配置（实际下载、合成或播放仍需验证）' : '待配置 · ' + guide))),
+        h('p', { key, className: 'ab-small' }, name + '：' + (features?.[key] === null ? '模型待核实' : features?.[key] ? '已配置（实际下载、合成或播放仍需验证）' : '待配置 · ' + guide))),
       h('p', { className: 'ab-small ab-muted' }, '电脑与 AuraBot 需要保持运行。提醒按北京时间执行，关闭语音接入不会取消提醒；到期离线的提醒可能在恢复后补播。'),
       needsSetup && h('p', { className: 'ab-small' }, '基础配置：' + (onboarding.speakerVerified ? '音箱连接已检查' : '请点击“检查登录与连接”') + '；' + (onboarding.wakeSaved ? '称呼已保存' : '请保存主要称呼')),
       needsSetup && h(ui.Btn, { disabled: busy || connectionDirty || !onboarding.speakerVerified || !onboarding.wakeSaved, onClick: async () => {

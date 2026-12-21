@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, relative, isAbsolute } from 'node:path';
+import { join, relative, isAbsolute, dirname } from 'node:path';
 import definition from '../index.mjs';
 import { resourcePaths } from '../lib/songs/storage.mjs';
 import { SongLibrary, FamilySongError } from '../lib/songs/library.mjs';
@@ -31,6 +31,66 @@ async function setup(t, local) {
     post: (path, body = {}) => handlers.get(path)({ ...request, body }),
     get: path => handlers.get(path)({ ...request, method: 'GET' }) };
 }
+
+test('volume routes reject invalid input before accessing credentials and require local POST', async t => {
+  const h = await setup(t);
+  for (const volume of [undefined, null, '', '50', -1, 101, 0.5]) {
+    const result = await h.post('/speaker/volume/set', { volume });
+    assert.equal(result.ok, false); assert.equal(result.code, 'SPEAKER_VOLUME_INVALID');
+  }
+  for (const route of ['/speaker/volume/get', '/speaker/volume/set']) {
+    assert.equal((await h.get(route)).ok, false);
+    assert.equal((await h.handlers.get(route)({ method: 'POST', socket: { remoteAddress: '192.0.2.10' }, headers: {}, body: { volume: 50 } })).ok, false);
+  }
+});
+
+test('batch routes expose progress to a fresh status read and enforce local POST and task identity', async t => {
+  const h = await setup(t);
+  assert.equal((await h.post('/songs/batch/start', { ids: [], mode: 'original' })).code, 'FAMILY_BATCH_INVALID');
+  const started = await h.post('/songs/batch/start', { ids: ['f'.repeat(64)], mode: 'original', voice: '' });
+  assert.equal(started.ok, true);
+  const refreshed = await h.get('/status');
+  assert.deepEqual(refreshed.batchGeneration, started.batchGeneration);
+  assert.equal(refreshed.batchGeneration.skipped, 1);
+  assert.equal(refreshed.connected, false);
+  assert.equal((await h.post('/songs/batch/stop', { id: 'stale' })).code, 'FAMILY_BATCH_CHANGED');
+  assert.equal((await h.post('/songs/batch/stop', { id: started.batchGeneration.id })).ok, true);
+  for (const route of ['/songs/batch/start', '/songs/batch/stop']) {
+    assert.equal((await h.get(route)).ok, false);
+    assert.equal((await h.handlers.get(route)({ method: 'POST', socket: { remoteAddress: '192.0.2.10' }, headers: {}, body: {} })).ok, false);
+  }
+});
+
+test('persisted batch endpoints require a local explicit decision and keep retry identity', async t => {
+  const h = await setup(t), paths = resourcePaths(h.root);
+  await mkdir(dirname(paths.batchFile), { recursive: true });
+  const saved = { schema: 1, id: 'synthetic-batch', mode: 'original', voice: '', dismissed: false,
+    items: [{ itemId: 'one', id: 'a'.repeat(64), sourceId: '', title: '隔离未确认任务', pitch: 0, state: 'running', message: '' },
+      { itemId: 'two', id: 'b'.repeat(64), sourceId: '', title: '隔离失败任务', pitch: 0, state: 'failed', message: '隔离失败' }] };
+  await writeFile(paths.batchFile, JSON.stringify(saved));
+  const loaded = await h.post('/songs/check');
+  assert.equal(loaded.batchGeneration.running, false); assert.equal(loaded.batchGeneration.pendingCount, 1);
+  assert.equal(loaded.batchGeneration.failed, 1);
+  for (const route of ['/songs/batch/resume', '/songs/batch/retry', '/songs/batch/dismiss']) {
+    assert.equal((await h.get(route)).ok, false);
+    assert.equal((await h.handlers.get(route)({ method: 'POST', socket: { remoteAddress: '192.0.2.10' }, headers: {}, body: { id: saved.id } })).ok, false);
+    assert.equal((await h.post(route, { id: 'stale' })).code, 'FAMILY_BATCH_CHANGED');
+  }
+  const dismissed = await h.post('/songs/batch/dismiss', { id: saved.id });
+  assert.equal(dismissed.ok, true); assert.equal(dismissed.batchGeneration.cancelled, 1);
+  assert.equal(dismissed.batchGeneration.canRetry, false);
+  assert.equal(JSON.parse(await readFile(paths.batchFile, 'utf8')).dismissed, true);
+});
+
+test('pause and stop do not need song or task storage to initialize', async t => {
+  const h = await setup(t), paths = resourcePaths(h.root);
+  await mkdir(dirname(paths.batchFile), { recursive: true }); await writeFile(paths.batchFile, '{broken');
+  assert.equal((await h.post('/songs/pause')).ok, true);
+  assert.equal((await h.post('/songs/stop')).ok, true);
+  await assert.rejects(access(paths.songRoot), { code: 'ENOENT' });
+  assert.equal(await readFile(paths.batchFile, 'utf8'), '{broken');
+  assert.equal((await h.get('/status')).connected, false);
+});
 
 test('family settings expose safe dropdowns and save only this module settings', async t => {
   const h = await setup(t);
@@ -153,6 +213,9 @@ test('playlist HTTP routes create, rename, preserve an empty list and delete wit
   const changed = await h.post('/songs/playlist/update', { id: created.playlist.id, name: 'Synthetic renamed', ids: [] });
   assert.equal(changed.ok, true); assert.equal(changed.playlist.id, created.playlist.id);
   assert.equal(changed.playlist.name, 'Synthetic renamed');
+  const stale = await h.post('/songs/playlist/update', { id: created.playlist.id, ids: [], expectedIds: ['f'.repeat(64)] });
+  assert.equal(stale.code, 'FAMILY_PLAYLIST_CHANGED');
+  assert.equal((await h.post('/songs/playlist/update', { id: created.playlist.id, ids: [], expectedIds: [] })).ok, true);
   const deleted = await h.post('/songs/playlist/delete', { id: created.playlist.id });
   assert.equal(deleted.ok, true); assert.deepEqual(deleted.playlists, []);
   assert.equal(deleted.connected, false);

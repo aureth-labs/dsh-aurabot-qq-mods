@@ -49,7 +49,8 @@ test('actual panel generates comma-separated readings for multiple names and pre
  assert.equal(label('额外别名'),undefined);
  const automatic = wakeReadings({names:['小伴','重重','蓝蓝','兰兰']});
  assert.equal(label('主要称呼读音').props.value,automatic.join('，'));
- assert.equal(label('去重后的主要称呼读音').children[0],[...new Set(automatic)].join('，'));
+ assert.equal(label('去重后的主要称呼读音').children[0],[...new Set(automatic.map(s=>s.replaceAll(' ','')))].join('，'));
+ assert.doesNotMatch(nodes.find(n=>n.props.label==='主要称呼读音').props.hint||'',/分写|大小写|声调|bing/i);
  assert.equal(label('称呼保存栏').props.className,'ab-savebar');
  assert.equal(button('保存称呼').props.kind,'primary');
  assert.equal(button('保存称呼').props.disabled,true);
@@ -96,4 +97,7 @@ test('actual panel generates comma-separated readings for multiple names and pre
  assert.deepEqual(saved.body.pronunciations,['chong chong','xiao ban','lan lan']);
  assert.deepEqual(saved.body.expectedWake.names,['小伴','小半']);
  assert.equal(saved.body.acknowledgement,'我在这里');
+ label('主要称呼读音').props.onChange({target:{value:'bing bing，BINGBING，bǐng bǐng，bing3bing3'}});render();
+ assert.equal(label('去重后的主要称呼读音').children[0],'bingbing');
+ assert.equal(label('主要称呼读音').props.value,'bing bing，BINGBING，bǐng bǐng，bing3bing3');
 });

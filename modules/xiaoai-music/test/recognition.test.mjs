@@ -4,6 +4,20 @@ import {readFile} from 'node:fs/promises';
 import {recognitionRows} from '../lib/speaker/recognition.mjs';
 import {recordKey} from '../lib/speaker/cursor.mjs';
 
+test('recognition uses the same syllables and boundaries as the listener', () => {
+ const rows=recognitionRows(['Bǐng Bǐng，天气','bingbing123','BINGBING','小爱同学，bing bing，停止'].map((query,i)=>({
+   query,time:100-i,requestId:'synthetic-'+i})),{names:['饼饼'],greetingNames:[]});
+ assert.deepEqual(rows.map(r=>r.action),['ask-test','','wake-ack','stop']);
+ assert.equal(rows[0].heardPinyin,'bing bing');
+});
+
+test('the log rechecks a repeated song request against earlier records, without claiming it ran', () => {
+ const rows=recognitionRows([{time:19000,requestId:'second',query:'窗外花开兰兰播放测试小曲'},
+   {time:1000,requestId:'first',query:'兰兰，播放测试小曲'}],{names:['蓝蓝'],greetingNames:[]});
+ assert.equal(rows[0].matched,true);assert.equal(rows[0].heardPinyin,'lan lan');
+ assert.equal(rows[0].skippedPrefix,4);assert.match(rows[0].outcome,/不能据此判断/);
+});
+
 test('recognition read returns only bounded text and explicit current-match evidence', () => {
  const rows=Array.from({length:12},(_,i)=>({time:100+i,query:i===11?'小伴你好':'无称呼',requestId:'synthetic-'+i,privateToken:'do-not-return'}));
  const original=JSON.stringify(rows);
@@ -20,7 +34,7 @@ test('panel reads only on click, shows failure and records, preserves name draft
  const React={useState(v){const i=cursor++;if(!(i in slots))slots[i]=v;return[slots[i],v=>slots[i]=typeof v==='function'?v(slots[i]):v]},useEffect(){},useRef(){return{current:null}}};
  const h=(type,props,...children)=>({type,props:props||{},children:children.flat(Infinity)});
  const ui=new Proxy({},{get:(_,k)=>k});
- const call=async path=>{calls.push(path);if(path.endsWith('/pinyin'))return {ok:true,readings:['cao gao bian ti']};return failed?{ok:false,message:'读取失败'}:{ok:true,listenerActive:false,message:'按当前称呼计算',records:[{time:1,text:'小伴测试',matched:true,outcome:'无本轮处理记录'}]}};
+ const call=async path=>{calls.push(path);if(path.endsWith('/pinyin'))return {ok:true,readings:['cao gao bian ti']};return failed?{ok:false,message:'读取失败'}:{ok:true,listenerActive:false,message:'按当前称呼计算',records:[{time:1,text:'小伴测试',heardPinyin:'xiao ban',targetPinyin:'xiao ban，lan lan',matched:true,outcome:'无本轮处理记录'}]}};
  const Panel=new Function('React','h','ui','call',await readFile(new URL('../panel.js',import.meta.url),'utf8'))(React,h,ui,call);
  const render=()=>{cursor=0;nodes=[];const walk=x=>{if(!x||typeof x!=='object')return;nodes.push(x);x.children?.forEach(walk)};walk(Panel({}))};
  const button=s=>nodes.find(n=>n.type==='Btn'&&n.children.includes(s));
@@ -29,5 +43,6 @@ test('panel reads only on click, shows failure and records, preserves name draft
  await button('读取识别日志').props.onClick();render();assert.ok(nodes.some(n=>n.props.role==='alert'));
  failed=false;await button('读取识别日志').props.onClick();render();assert.equal(field().props.value,'草稿变体');
  assert.ok(nodes.some(n=>n.children.includes('识别文字：小伴测试')));assert.deepEqual(calls,['/speaker/wake/pinyin','/speaker/history/read','/speaker/history/read']);
+ assert.ok(nodes.some(n=>n.children.includes('句首读音：xiaoban；目标读音：xiaoban，lanlan')));
  button('收起日志').props.onClick();render();assert.equal(nodes.some(n=>n.props['aria-label']==='识别日志'),false);
 });

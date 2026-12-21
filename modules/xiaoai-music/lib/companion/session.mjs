@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { selectFamilyModel } from './model-route.mjs';
 
 const TITLE = '小爱音响接入 · 对话';
 const PRESET = 'aurabot-social';
@@ -16,7 +17,9 @@ const messages = {
   FAMILY_SESSION_STORAGE: '家庭会话记录不可读写，未另开会话。',
   FAMILY_SESSION_RESOLVE: '原家庭会话暂时无法恢复，未另开会话。',
   FAMILY_SESSION_SCOPE: '家庭会话的人设或工具隔离检查未通过。',
-  FAMILY_SESSION_MODEL: '家庭会话的模型选择未完成。',
+  FAMILY_SESSION_MODEL: '当前模型未能通过检查，请在 AuraBot 模型设置中重新选择 DSH 可用的模型。',
+  FAMILY_SESSION_CATALOG: '本轮未查询曲库或校验结果不符，请重试。未执行播放或控制。',
+  FAMILY_SESSION_BUSY: '家庭会话正在处理请求，请稍后再检查。',
   FAMILY_SESSION_REQUEST: 'DSH家庭会话本轮未完成。',
   FAMILY_SESSION_EMPTY: '家庭会话没有返回可播报的文字。',
   FAMILY_SESSION_CANCELLED: '本次家庭请求已取消。',
@@ -45,6 +48,7 @@ export async function createFamilySession(api, resources, { persona, execute, ti
   let generation = 0;
   let queue = Promise.resolve();
   let pending;
+  let queued = 0;
   let activeTurn = null;
   const turns = new Map();
   let lastError = null;
@@ -87,7 +91,10 @@ export async function createFamilySession(api, resources, { persona, execute, ti
         if (turn.cancelled || !valid(request)) settle(request, new FamilySessionError('FAMILY_SESSION_CANCELLED'));
         else if (data.reason?.kind !== 'completed') settle(request, new FamilySessionError('FAMILY_SESSION_REQUEST'));
         else if (!request.text && !request.suppressSpeech) settle(request, new FamilySessionError('FAMILY_SESSION_EMPTY'));
-        else settle(request, null, { text: request.text, suppressSpeech: request.suppressSpeech, toolCalls: request.toolCalls });
+        else if (request.checkCatalog && (!request.catalogReply || request.text !== request.catalogReply)) {
+          settle(request, new FamilySessionError('FAMILY_SESSION_CATALOG'));
+        } else settle(request, null, { text: request.checkCatalog ? String(request.catalogCount) : request.text,
+          suppressSpeech: request.suppressSpeech, toolCalls: request.toolCalls });
       }
       turns.delete(data.turn);
       if (activeTurn === data.turn) activeTurn = null;
@@ -110,12 +117,21 @@ export async function createFamilySession(api, resources, { persona, execute, ti
       if (!ACTIONS.includes(args?.action) || (args.query !== undefined && typeof args.query !== 'string')) {
         return { ok: false, code: 'FAMILY_SESSION_TOOL', message: messages.FAMILY_SESSION_TOOL };
       }
-      if (request?.readOnly && MUTATIONS.has(args.action)) {
+      if ((request?.readOnly && MUTATIONS.has(args.action)) || (request?.checkCatalog && args.action !== 'catalog')) {
         return { ok: false, code: 'FAMILY_SESSION_READ_ONLY', message: '本轮为只读检查，未执行播放或控制。' };
       }
       try {
         const result = await execute(args, { isCurrent, signal: exec.signal });
         if (!isCurrent()) return { ok: false, code: 'FAMILY_SESSION_CANCELLED', message: messages.FAMILY_SESSION_CANCELLED };
+        if (request?.checkCatalog) {
+          if (result?.ok !== true || result.cancelled || result.needsSelection || !Array.isArray(result.songs)) {
+            return { ok: false, code: 'FAMILY_SESSION_CATALOG' };
+          }
+          request.toolCalls++;
+          request.catalogCount = result.songs.length;
+          request.catalogReply = request.catalogCount + '-' + randomUUID().slice(0, 8);
+          return { ok: true, count: request.catalogCount, reply: request.catalogReply };
+        }
         if (request && result?.ok === true && !result.cancelled && !result.needsSelection) request.toolCalls++;
         if (request && MUTATIONS.has(args.action) && result?.ok === true && !result.cancelled && !result.needsSelection) {
           request.suppressSpeech = true;
@@ -128,24 +144,35 @@ export async function createFamilySession(api, resources, { persona, execute, ti
     },
   };
   function verifyTools() {
-    const names = agent.ctx.tools.schemas(agent).map(item => item.name).sort();
+    const tools = agent.ctx.tools;
+    // DSH 0.3 removed the presentation selector: the visible root entries are
+    // read through getAll(agent). Older DSH versions exposed schemas(agent).
+    const visible = typeof tools.getAll === 'function' ? tools.getAll(agent)
+      : typeof tools.schemas === 'function' ? tools.schemas(agent) : [];
+    const names = visible.map(item => item.name).sort();
     if (names.length !== 1 || names[0] !== TOOL) throw new FamilySessionError('FAMILY_SESSION_SCOPE');
-    if (requireNativeTools && typeof agent.ctx.tools.presentAs !== 'function') {
-      const schemas = agent.ctx.tools.selectExecutor(agent).describe([tool]).schemas;
+    if (requireNativeTools && typeof tools.getAll !== 'function' && typeof tools.presentAs !== 'function') {
+      if (typeof tools.selectExecutor !== 'function') throw new FamilySessionError('FAMILY_SESSION_SCOPE');
+      const schemas = tools.selectExecutor(agent).describe([tool]).schemas;
       if (schemas.length !== 1 || schemas[0].name !== TOOL) throw new FamilySessionError('FAMILY_SESSION_SCOPE');
     }
   }
+  let fallbackReason;
   async function applyModel() {
     try {
-      const { defaultModel, pickReasoningEffort } = api.lib('core/llm.js');
-      const config = api.config();
-      const target = defaultModel(api.dsh, config);
-      if (!target?.provider || !target?.model) throw new Error();
+      const { pickReasoningEffort } = api.lib('core/llm.js');
+      const target = await selectFamilyModel(api);
+      const { config } = target;
       const effort = await pickReasoningEffort(api.dsh, target.provider, target.model, config.model?.reasoningEffort);
       const selection = { provider: target.provider, model: target.model, ...(effort ? { reasoningEffort: effort } : {}) };
       if (typeof agent.model?.select === 'function') await agent.model.select(selection);
       else if (typeof controller.agents?.selectForNextRequest === 'function') await controller.agents.selectForNextRequest(agent, selection);
       else throw new Error();
+      if (target.reason !== fallbackReason) {
+        fallbackReason = target.reason;
+        if (fallbackReason) api.log?.warn?.('小爱原模型不可用（' + fallbackReason + '），临时使用已核实的 DSH 默认模型。');
+        else api.log?.info?.('小爱已恢复使用 AuraBot 选择的模型。');
+      }
     } catch { throw new FamilySessionError('FAMILY_SESSION_MODEL'); }
   }
   function mount() {
@@ -249,12 +276,16 @@ export async function createFamilySession(api, resources, { persona, execute, ti
     ensure,
     status: () => ({ sessionId: sessionId || null, title, busy: Boolean(pending && !pending.settled),
       toolNames: offs.length ? [TOOL] : [], error: lastError }),
-    ask(text, { isCurrent = () => true, readOnly = false } = {}) {
+    ask(text, { isCurrent = () => true, readOnly = false, checkCatalog = false } = {}) {
+      if (checkCatalog && (queued || activeTurn !== null)) {
+        return Promise.reject(new FamilySessionError('FAMILY_SESSION_BUSY'));
+      }
       const clean = String(text || '').trim();
       const ticket = ++generation;
-      stopCurrent();
+      queued++;
+      if (!checkCatalog) stopCurrent();
       const operation = queue.then(async () => {
-        const request = { ticket, isCurrent, readOnly: readOnly === true, messageId: randomUUID(), turn: null, text: '', toolCalls: 0,
+        const request = { ticket, isCurrent, readOnly: readOnly === true, checkCatalog, messageId: randomUUID(), turn: null, text: '', toolCalls: 0,
           suppressSpeech: false, settled: false, cancelled: false };
         try {
           if (!clean || !valid(request)) throw new FamilySessionError('FAMILY_SESSION_CANCELLED');
@@ -286,6 +317,7 @@ export async function createFamilySession(api, resources, { persona, execute, ti
           if (failure.code !== 'FAMILY_SESSION_CANCELLED') setError(failure);
           throw failure;
         } finally {
+          queued--;
           if (pending === request) {
             clearTimeout(request.timer);
             if (!request.settled) settle(request, new FamilySessionError('FAMILY_SESSION_CANCELLED'));
