@@ -28,9 +28,14 @@ function imageHash(segment) {
   return /^[a-f0-9]{32}$/i.test(hash ?? '') ? hash.toLowerCase() : ''
 }
 
-export async function confirmGroupImages(api, chatId, segments, startedAt, signal) {
+export function senderForChat(api, chatId) {
+  const hub = api.core?.hub
+  const qq = typeof hub?.botQQForChat === 'function' ? hub.botQQForChat(chatId) : api.config().botQQ
+  return String(qq ?? '')
+}
+
+export async function confirmGroupImages(api, chatId, segments, startedAt, signal, botQQ = senderForChat(api, chatId)) {
   const group = /^group:(\d+)$/.exec(chatId)
-  const botQQ = String(api.config().botQQ ?? '')
   if (!group || !botQQ || typeof api.onebot !== 'function' || signal?.aborted) return null
   const expected = segments.filter(segment => segment.type === 'image').map(imageHash).sort()
   if (!expected.length || expected.some(hash => !hash)) return null
@@ -38,9 +43,9 @@ export async function confirmGroupImages(api, chatId, segments, startedAt, signa
   for (const wait of [0, 1000]) {
     try {
       if (wait) await delay(wait, undefined, { signal })
-      if (signal?.aborted || String(api.config().botQQ) !== botQQ) return null
+      if (signal?.aborted || senderForChat(api, chatId) !== botQQ) return null
       const result = await api.onebot('get_group_msg_history', { group_id: Number(group[1]), count: 50 }, { timeoutMs: 3500 })
-      if (signal?.aborted || String(api.config().botQQ) !== botQQ) return null
+      if (signal?.aborted || senderForChat(api, chatId) !== botQQ) return null
       const history = Array.isArray(result) ? result : result?.messages
       if (!Array.isArray(history)) continue
       const match = history.find(message => {
