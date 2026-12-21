@@ -1,0 +1,14 @@
+{
+  "id": "voice-export",
+  "name": "长声音导出",
+  "version": "1.0.0",
+  "description": "把长文本切段合成，拼成一条纯净人声 MP3，当文件发出去",
+  "category": "creative",
+  "tags": ["语音", "TTS", "导出"],
+  "author": "蓝小雪",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["network", "filesystem"]
+}
