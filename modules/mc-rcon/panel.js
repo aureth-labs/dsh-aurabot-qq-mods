@@ -30,6 +30,7 @@ return function Panel ({ settings, draftSettings, setSettings, save, toast }) {
   const [say, setSay] = useState('')
   const [form, setForm] = useState(() => ({ ...(settings || {}) }))
   const [saving, setSaving] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
 
   const load = useCallback(async (refresh) => {
     try {
@@ -48,6 +49,12 @@ return function Panel ({ settings, draftSettings, setSettings, save, toast }) {
 
   // 保存后插件会刷新 settings，这里同步一次表单
   useEffect(() => { setForm({ ...(settings || {}) }) }, [JSON.stringify(settings || {})])
+
+  // 刷新状态只安静地拉一次 /status，不弹「好了」的提示
+  const refreshStatus = async () => {
+    setRefreshing(true)
+    try { await load(true) } finally { setRefreshing(false) }
+  }
 
   const act = async (label, path, body) => {
     setBusy(label)
@@ -100,6 +107,10 @@ return function Panel ({ settings, draftSettings, setSettings, save, toast }) {
 
   const set = (key, value) => setForm((f) => ({ ...f, [key]: value }))
 
+  // 和已保存的 settings 对比（按 key 排序，避免 key 顺序不同误报）
+  const canonical = (obj) => JSON.stringify(Object.keys(obj || {}).sort().map((k) => [k, obj[k]]))
+  const dirty = canonical(form) !== canonical(settings || {})
+
   const saveAll = async () => {
     setSaving(true)
     try {
@@ -116,21 +127,40 @@ return function Panel ({ settings, draftSettings, setSettings, save, toast }) {
     }
   }
 
+  const resetForm = () => {
+    setForm({ ...(settings || {}) })
+    toast('改回保存时的值了')
+  }
+
+  // 设置区顶部/底部各放一个：改了是否保存一眼能看出来，底部长列表填完也不用滚回去
+  const saveBar = () => h('div', {
+    style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', margin: '2px 0' },
+  },
+    h('div', null,
+      h('div', { className: 'ab-small', style: { fontWeight: 600 } }, '设置'),
+      h('div', { className: 'ab-small', style: { color: dirty ? '#b45309' : undefined } },
+        saving ? '保存中…' : dirty ? '● 有未保存的修改' : '改动已保存')),
+    h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+      dirty ? h(ui.Btn, { small: true, disabled: saving, onClick: resetForm }, '撤销') : null,
+      h(ui.Btn, { kind: 'primary', disabled: saving || !dirty, onClick: saveAll }, saving ? '保存中…' : '保存设置')))
+
   const row = (label, node) => h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', margin: '4px 0', flexWrap: 'wrap' } },
     h('span', { className: 'ab-small ab-muted', style: { minWidth: 86 } }, label),
     node)
 
   // ---- 设置字段 ----
-  const field = (label, node, hint) => h('div', { style: { marginBottom: 10 } },
+  const field = (label, node, hint, wide) => h('div', {
+    style: { marginBottom: 10, ...(wide ? { gridColumn: '1 / -1' } : {}) },
+  },
     h('label', { className: 'ab-small ab-muted', style: { display: 'block', marginBottom: 2 } }, label),
     node,
     hint ? h('div', { className: 'ab-small ab-muted' }, hint) : null)
 
-  const text = (key, label, hint, placeholder) => field(label,
+  const text = (key, label, hint, placeholder, wide) => field(label,
     h('input', {
       className: 'ab-input', style: { width: '100%' }, value: form[key] ?? '', placeholder,
       onChange: (e) => set(key, e.target.value),
-    }), hint)
+    }), hint, wide)
 
   const secret = (key, label, hint) => field(label,
     h('input', {
@@ -149,7 +179,7 @@ return function Panel ({ settings, draftSettings, setSettings, save, toast }) {
     h('textarea', {
       className: 'ab-input', rows, style: { width: '100%' }, value: form[key] ?? '',
       onChange: (e) => set(key, e.target.value),
-    }), hint)
+    }), hint, true)
 
   const sw = (key, label, hint) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' } },
     h(ui.Switch, { on: form[key] === true, onChange: () => set(key, !(form[key] === true)) }),
@@ -185,7 +215,7 @@ return function Panel ({ settings, draftSettings, setSettings, save, toast }) {
     // ================= 状态 =================
     h(ui.Card, {
       title: '🌊 我的世界分身',
-      right: h(ui.Btn, { small: true, disabled: !!busy, onClick: () => act('test', '/status', {}) }, busy === 'test' ? '刷新中…' : '刷新状态'),
+      right: h(ui.Btn, { small: true, disabled: refreshing, onClick: refreshStatus }, refreshing ? '刷新中…' : '刷新状态'),
     },
       row('总开关', h('span', { className: 'ab-small' }, (cfg.enabled ? '开' : '关') + ' / 游戏内监听' + (cfg.listen ? '开' : '关'))),
       row('接话', h('span', { className: 'ab-small' }, (MODE_LABEL[cfg.chatMode] || cfg.chatMode || '每条都看') + '（被叫到必回，其余可以自己沉默）')),
@@ -236,11 +266,7 @@ return function Panel ({ settings, draftSettings, setSettings, save, toast }) {
       scan && scan.active ? h('p', { className: 'ab-small', style: { color: '#16a34a' } }, '检测到运行中：' + scan.active.name) : null),
 
     // ================= 保存按钮 =================
-    h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, margin: '2px 0' } },
-      h('div', null,
-        h('div', { className: 'ab-small', style: { fontWeight: 600 } }, '设置'),
-        h('div', { className: 'ab-small ab-muted' }, '按用途分了组，改完点右边保存')),
-      h(ui.Btn, { kind: 'primary', disabled: saving, onClick: saveAll }, saving ? '保存中…' : '保存设置')),
+    saveBar(),
 
     // ================= 连接与监听 =================
     h(ui.Card, { title: '连接与监听' },
@@ -250,7 +276,7 @@ return function Panel ({ settings, draftSettings, setSettings, save, toast }) {
         text('host', 'RCON 地址', 'server.properties 里的 rcon 设置', '127.0.0.1'),
         num('port', 'RCON 端口', 'server.properties 的 rcon.port', 1, 65535, 1),
         secret('password', 'RCON 密码', '已保存就不改；留空保留原密码'),
-        text('logPath', '服务器日志路径', '服务器文件夹里的 logs/latest.log；纯 RCON 读不到聊天，只能靠它'),
+        text('logPath', '服务器日志路径', '服务器文件夹里的 logs/latest.log；纯 RCON 读不到聊天，只能靠它', undefined, true),
         text('serverName', '服务器名字', '只用于提示词'),
         secret('ingestToken', '外部转发 token', '服务器端 POST /ingame 时用；留空关闭转入口'),
         text('personaId', '人格卡 id', '空 = 当前人格'),
@@ -305,6 +331,8 @@ return function Panel ({ settings, draftSettings, setSettings, save, toast }) {
         num('detectIntervalSec', '自动检测间隔（秒）', null, 15, 600, 5),
         area('serverRoot', '服务器根目录', '一行一个；下面每个带 server.properties 的文件夹都会作为候选', 3),
       ])),
+
+    saveBar(),
 
     // ================= 手动操作 =================
     h(ui.Card, { title: '手动操作', desc: '直接走 RCON，不过模型、也不经过聊天判断。' },
