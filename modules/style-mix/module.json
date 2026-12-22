@@ -1,0 +1,14 @@
+{
+  "id": "style-mix",
+  "name": "双平台风格融合",
+  "version": "1.0.0",
+  "description": "把 QQ 和抖音两边的口吻写成一份风格档案，塞进她的规则里按话头掺着说：该温柔温柔、该顽皮顽皮，不搞固定公式",
+  "category": "social",
+  "tags": ["风格", "语气", "融合", "设置"],
+  "author": "dafeiyu",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["plugin-config"]
+}
