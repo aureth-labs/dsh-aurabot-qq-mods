@@ -86,7 +86,7 @@
 curl -X POST http://<这台电脑>:<端口>/aurabot/api/ext/mc-rcon/ingame \
   -H "content-type: application/json" \
   -H "x-mc-token: <token>" \
-  -d '{"player":"Steve","text":"大肥鱼 在吗"}'
+  -d '{"player":"Steve","text":"你好 在吗"}'
 ```
 
 ## 测试
