@@ -80,6 +80,7 @@ export function createRcon (opts = {}) {
         timer: setTimeout(() => {
           if (!authWaiter) return
           authWaiter = null
+          reset('RCON 认证超时')
           reject(new Error('RCON 认证超时'))
         }, timeoutMs),
       }
@@ -97,7 +98,7 @@ export function createRcon (opts = {}) {
 
   function onPacket (packet) {
     const { id, type, body } = packet
-    if (authWaiter && id === authWaiter.id && type === TYPE_AUTH_RESPONSE) {
+    if (authWaiter && type === TYPE_AUTH_RESPONSE && (id === authWaiter.id || id === -1)) {
       const w = authWaiter
       authWaiter = null
       clearTimeout(w.timer)

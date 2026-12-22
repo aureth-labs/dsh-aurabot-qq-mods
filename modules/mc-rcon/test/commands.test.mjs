@@ -60,3 +60,10 @@ test('xaero 模组维度编码能还原成完整 id', () => {
     'twilightforest:twilight_forest'
   )
 })
+
+test('模组维度命名空间里的连字符也还原成下划线', () => {
+  assert.equal(
+    parseDimension('xaero-waypoint:x:x:1:2:3:4:false:0:Internal-dim%my-mod$my-dim-waypoints', []),
+    'my_mod:my_dim'
+  )
+})

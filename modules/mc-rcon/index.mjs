@@ -4,7 +4,7 @@
 // 它做这些事：
 //   1. 通过 RCON 连上 Minecraft 服务器，能执行命令；
 //   2. 跟随服务器的 logs/latest.log，读出游戏里的玩家聊天；
-//   3. 像群聊一样参与：被叫到（大肥鱼/吴鲸/鲸鲸…）必回；其他聊天默认每条都看，由她自己判断接不接，
+//   3. 像群聊一样参与：被叫到（唤醒词）必回；其他聊天默认每条都看，由她自己判断接不接，
 //      不想接就输出 [沉默]；回复前读 Aurabot 当前人格卡；
 //   3.5 服务器事件：有人死了，她看一眼死亡消息，主动调侃/关心一句；
 //   3.6 换端：自动扫描 serverRoot 下的服务器，读运行中那套的 server.properties 和 logs/latest.log，
@@ -51,7 +51,7 @@ const DEFAULTS = {
   dimensionAliases: '主世界=minecraft:overworld\n地表=minecraft:overworld\noverworld=minecraft:overworld\n下界=minecraft:the_nether\n地狱=minecraft:the_nether\nnether=minecraft:the_nether\n末地=minecraft:the_end\n末影之地=minecraft:the_end\nend=minecraft:the_end',
   blockedCommands: 'stop\nban\nban-ip\npardon\nop\ndeop\nwhitelist\nkick\nsave-off\nsave-on\nkill @a',
   replyMode: 'broadcast', // broadcast 所有人看到 / direct 只回给说话的人
-  replyPrefix: '[MC] ',
+  replyPrefix: '',
   maxReplyChars: 180,
   maxCommands: 3,
   maxHistory: 10,
@@ -89,7 +89,7 @@ const MODE_LABEL = { smart: '智能接话', wake: '只回应召唤', all: '每�
 export default {
   id: 'mc-rcon', // 要和文件夹名一样
   name: '我的世界服务器分身',
-  version: '1.5.18',
+  version: '1.5.21',
   api: 1, // 按哪一版扩展接口写的，别改
   description: '通过 RCON 控制我的世界服务器；在游戏聊天里像群聊一样接话，有人死了会主动调侃一句；换端时自动读取运行中服务器的 RCON 与日志路径。',
 
@@ -126,6 +126,7 @@ export default {
       deathAt: new Map(), // 玩家上次死亡播报时间
       onlineLoading: false,
       gameTime: null,
+      gameTimeNextTry: 0, // 游戏时间查询失败后的退避（避免面板轮询时每 5 秒刷一次错误）
       lastDetectAt: 0, // 上次自动检测时间
       lastSwitch: null, // 上次自动/手动切换的记录
       rconWarnAt: 0, // 上一次连不上的告警时间（30 秒内只记一条，别刷屏）
@@ -159,7 +160,7 @@ export default {
         if (p) value = { id: p.id, name: p.name, body: p.body }
         else {
           const body = api.core.personas?.current?.() || ''
-          if (body) value = { id: currentId || 'current', name: '吴鲸', body }
+          if (body) value = { id: currentId || 'current', name: '角色', body }
         }
       } catch (error) {
         api.log.warn('读人格卡失败：' + error.message)
@@ -233,10 +234,19 @@ export default {
     /** 服务器里的游戏内时间（time query daytime），缓存 15 秒。 */
     async function gameTime () {
       if (state.gameTime && Date.now() - state.gameTime.at < 15_000) return state.gameTime
+      // 连不上时 30 秒内不再重试：面板 5 秒轮询一次，否则 RCON 挂了会每 5 秒刷一条失败日志
+      if (Date.now() < state.gameTimeNextTry) return state.gameTime
       const r = await safeExec('time query daytime')
-      if (!r.ok) return null
+      if (!r.ok) {
+        state.gameTimeNextTry = Date.now() + 30_000
+        return state.gameTime
+      }
       const ticks = parseTimeReply(r.out)
-      if (ticks == null) return null
+      if (ticks == null) {
+        state.gameTimeNextTry = Date.now() + 30_000
+        return state.gameTime
+      }
+      state.gameTimeNextTry = 0
       state.gameTime = { at: Date.now(), ticks, label: dayPhase(ticks) }
       return state.gameTime
     }
@@ -252,7 +262,6 @@ export default {
       return true
     }
 
-    /** 玩家当前在哪个维度（data get entity 读 Dimension）。查一次失败会重试一次。 */
     /** 玩家当前坐标 + 维度，用来给 home 这种没回执的命令判断成没成。 */
     async function playerSnapshot (player) {
       if (!/^[A-Za-z0-9_]{1,32}$/.test(String(player || ''))) return ''
@@ -396,6 +405,15 @@ export default {
       state.lastPos.clear()
       state.deathAt.clear()
       state.online = { at: 0, names: [] }
+      state.onlineNextTry = 0
+      state.gameTime = null
+      state.gameTimeNextTry = 0
+      state.tpMemory = []
+      state.context = []
+      state.lastIn = null
+      for (const item of state.pending.values()) if (item.timer) clearTimeout(item.timer)
+      state.pending.clear()
+      state.pendingTp.clear()
       state.lastError = ''
       state.lastSwitch = { at: Date.now(), name: c.name, dir: c.dir }
       api.log.info(`[MC] 已切换到「${c.name}」（RCON ${c.port}，日志 ${c.logPath}）`)
@@ -441,7 +459,8 @@ export default {
 
     async function sendLines (player, lines) {
       let sent = 0
-      for (const line of lines) {
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]
         const r = await sayInGame(replyTarget(player), line)
         if (!r.ok) {
           state.lastError = '发送失败：' + r.message
@@ -449,7 +468,7 @@ export default {
         }
         sent += 1
         addRecent({ at: Date.now(), player: persona().name, text: line, dir: 'out' })
-        await sleep(400)
+        if (i < lines.length - 1) await sleep(400)
       }
       return sent
     }
@@ -754,6 +773,19 @@ export default {
     }
 
     async function flushChat (player, texts) {
+      // 她正在回这个人上一条：别把新消息丢掉，放回队列等这次忙完再处理
+      if (state.processing.has(player)) {
+        const cur = state.pending.get(player) || { texts: [], timer: null }
+        for (const t of texts) cur.texts.push(t)
+        if (cur.texts.length > 6) cur.texts.splice(0, cur.texts.length - 6)
+        if (cur.timer) clearTimeout(cur.timer)
+        cur.timer = setTimeout(() => {
+          state.pending.delete(player)
+          void flushChat(player, cur.texts)
+        }, 800)
+        state.pending.set(player, cur)
+        return
+      }
       const merged = texts.join('\n')
       const decision = decideChat({ text: merged })
       if (!decision.go) return
@@ -775,7 +807,6 @@ export default {
         api.log.debug('[MC] 每分钟上限到了，忽略')
         return
       }
-      if (state.processing.has(player)) return
       state.cooldown.set(player, now)
       state.hits.push(now)
       state.processing.add(player)

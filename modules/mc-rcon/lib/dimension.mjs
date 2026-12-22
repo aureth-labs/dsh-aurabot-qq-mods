@@ -15,9 +15,9 @@ export function parseDimension (text, aliases = []) {
   if (!t) return ''
 
   // 1) xaero 的模组维度编码：Internal-dim%namespace$path-waypoints
-  //    其中 : 写成 %，路径里的 _ 写成 -，还原成 namespace:path
-  const coded = t.match(/internal-dim%([a-z0-9_]+)\$([a-z0-9_-]+)-waypoints/i)
-  if (coded) return `${coded[1].toLowerCase()}:${coded[2].toLowerCase().replace(/-/g, '_')}`
+  //    其中 : 写成 %，namespace 和 path 里的 _ 都写成 -，还原成 namespace:path
+  const coded = t.match(/internal-dim%([a-z0-9_-]+)\$([a-z0-9_-]+)-waypoints/i)
+  if (coded) return `${coded[1].toLowerCase().replace(/-/g, '_')}:${coded[2].toLowerCase().replace(/-/g, '_')}`
 
   // 2) xaero 原版维度：Internal-<维度>-waypoints，比坐标里的 false:0 可靠
   //    维度名可能是 the_nether，也可能是 the-nether，统一成下划线
