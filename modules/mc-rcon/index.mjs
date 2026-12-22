@@ -51,7 +51,7 @@ const DEFAULTS = {
   dimensionAliases: '主世界=minecraft:overworld\n地表=minecraft:overworld\noverworld=minecraft:overworld\n下界=minecraft:the_nether\n地狱=minecraft:the_nether\nnether=minecraft:the_nether\n末地=minecraft:the_end\n末影之地=minecraft:the_end\nend=minecraft:the_end',
   blockedCommands: 'stop\nban\nban-ip\npardon\nop\ndeop\nwhitelist\nkick\nsave-off\nsave-on\nkill @a',
   replyMode: 'broadcast', // broadcast 所有人看到 / direct 只回给说话的人
-  replyPrefix: '[MC] ',
+  replyPrefix: '',
   maxReplyChars: 180,
   maxCommands: 3,
   maxHistory: 10,
@@ -89,7 +89,7 @@ const MODE_LABEL = { smart: '智能接话', wake: '只回应召唤', all: '每�
 export default {
   id: 'mc-rcon', // 要和文件夹名一样
   name: '我的世界服务器分身',
-  version: '1.5.20',
+  version: '1.5.21',
   api: 1, // 按哪一版扩展接口写的，别改
   description: '通过 RCON 控制我的世界服务器；在游戏聊天里像群聊一样接话，有人死了会主动调侃一句；换端时自动读取运行中服务器的 RCON 与日志路径。',
 
