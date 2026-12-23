@@ -1,0 +1,14 @@
+{
+  "id": "github-repo",
+  "name": "GitHub 仓库访问",
+  "version": "1.0.0",
+  "description": "用主人的 GitHub 令牌读公共仓库：列目录、读文件、搜代码（工具只在主人私聊里给）",
+  "category": "tool",
+  "tags": ["github", "仓库", "代码检索", "工具"],
+  "author": "dafeiyu",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["network", "plugin-config"]
+}
