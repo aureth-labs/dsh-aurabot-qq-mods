@@ -1,0 +1,14 @@
+{
+  "id": "sticker-intent",
+  "name": "表情意图",
+  "version": "1.0.0",
+  "description": "表情是表达情绪，不是收藏指令；收不收由她自己按兴趣挑，不用汇报",
+  "category": "social",
+  "tags": ["表情包", "收藏", "意图"],
+  "author": "大肥鱼",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.2",
+  "requires": [],
+  "capabilities": []
+}
