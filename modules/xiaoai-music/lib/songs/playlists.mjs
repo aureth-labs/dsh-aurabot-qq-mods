@@ -95,6 +95,9 @@ export class SongPlaylists {
   update(id, changes = {}) {
     return this.enqueue(() => {
       const previous = this.get(id);
+      if (changes.expectedIds !== undefined && JSON.stringify(changes.expectedIds) !== JSON.stringify(previous.ids)) {
+        throw new FamilySongError('FAMILY_PLAYLIST_CHANGED', '歌单顺序或歌曲已变更，本次排序未保存，请刷新后重试。');
+      }
       return this.store(changes.name === undefined ? previous.name : changes.name,
         changes.ids === undefined ? previous.ids : changes.ids, previous, true);
     });

@@ -17,6 +17,7 @@ test('family resource paths use the requested categories without accessing the f
     workRoot: join(base, 'AuraBot-Family', 'Generation-Work'),
     playlistsFile: join(base, 'AuraBot-Family', 'Playlists', '家庭歌单.json'),
     directoriesFile: join(base, 'AuraBot-Family', 'Music', 'directories.json'),
+    batchFile: join(base, 'AuraBot-Family', 'Generation', '批量任务.json'),
     cursorFile: join(base, 'AuraBot-Family', 'Speaker', '语音入口游标.json'),
     dialogueWorkRoot: join(base, 'AuraBot-Family', 'Dialogue-Work'),
     listenerFile: join(base, 'AuraBot-Family', 'Speaker', '常驻入口.json'),

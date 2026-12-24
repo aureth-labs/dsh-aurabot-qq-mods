@@ -48,6 +48,20 @@ test('saved playlists preserve selection order across reload and replace the sam
   assert.deepEqual(reopened.get(first.id).ids, [a]);
 });
 
+test('automatic reorder persists across reopen and rejects stale order without overwriting new songs', async t => {
+  const h = await harness(t);
+  const list = await h.lists.create('Synthetic order', [a, b]);
+  await h.lists.update(list.id, { ids: [b, a], expectedIds: [a, b] });
+  const reopened = h.create(); await reopened.open();
+  assert.deepEqual(reopened.get(list.id).ids, [b, a]);
+  const c = 'c'.repeat(64);
+  await reopened.append(list.id, [c]);
+  const before = await readFile(h.file, 'utf8');
+  await assert.rejects(reopened.update(list.id, { ids: [a, b], expectedIds: [b, a] }), { code: 'FAMILY_PLAYLIST_CHANGED' });
+  assert.equal(await readFile(h.file, 'utf8'), before);
+  assert.deepEqual(reopened.get(list.id).ids, [b, a, c]);
+});
+
 test('playlist cannot save a missing or damaged song over the existing selection', async t => {
   const h = await harness(t, { get: async id => { if (id === b) throw new Error('synthetic invalid entry'); } });
   await h.lists.save('Synthetic list', [a]);

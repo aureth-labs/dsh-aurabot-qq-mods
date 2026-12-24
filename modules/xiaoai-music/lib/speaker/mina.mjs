@@ -57,8 +57,8 @@ export function decodeConversations(result) {
 }
 
 export async function connectSpeaker(credentials, selector = '', onRefresh, discovery = null) {
-  const { userId, passToken, deviceId, localAddress } = credentials;
-  if (!/^\d+$/.test(userId) || !passToken || !deviceId || isIP(localAddress) !== 4) {
+  const { userId, passToken, deviceId, localAddress, getLocalAddress } = credentials;
+  if (!/^\d+$/.test(userId) || !passToken || !deviceId || (typeof getLocalAddress !== 'function' && isIP(localAddress) !== 4)) {
     throw new Error('现有音箱凭据或网卡不可用。');
   }
   const session = discovery?.session || await authenticateSession(userId, passToken, deviceId);
@@ -95,7 +95,7 @@ export async function connectSpeaker(credentials, selector = '', onRefresh, disc
       throw Object.assign(new Error('语音记录读取失败。'), historyFailure(error));
     }
   };
-  return new MiNASpeaker({ call, history, localAddress,
+  return new MiNASpeaker({ call, history, localAddress, getLocalAddress,
     control: createL05CControl(session.credentials, device.miotDID, onRefresh),
   });
 }
@@ -128,13 +128,18 @@ export function speakerChoices(devices) {
 }
 
 export class MiNASpeaker {
-  constructor({ call, history, localAddress, control }) {
-    Object.assign(this, { call, history, localAddress, control });
+  constructor({ call, history, localAddress, getLocalAddress, control }) {
+    Object.assign(this, { call, history, localAddress, getLocalAddress, control });
     this.server = null;
     this.ownsPlayback = false;
     this.canResume = false;
     this.counts = { get: 0, head: 0, matchedGet: 0, invalidRange: 0 };
   }
+  audioAddress() {
+    try { return this.getLocalAddress ? this.getLocalAddress() : this.localAddress; }
+    catch { return null; }
+  }
+  audioReady() { return isIP(this.audioAddress()) === 4; }
   async conversations() { return (await this.history()).records; }
   async conversationsSince(since) {
     let page = await this.history();
@@ -151,13 +156,16 @@ export class MiNASpeaker {
     const unique = new Map(records.filter((r) => r.time >= since).map((r) => [r.time + ':' + r.requestId, r]));
     return [...unique.values()];
   }
-  async status() {
-    const data = await this.call('mediaplayer', 'player_get_play_status');
-    if (data?.code === 0 && !Object.hasOwn(data, 'info')) return {
+  unreadableStatus() {
+    return {
       playback: 'unknown', playbackReadable: false, position: null, duration: null,
       itemOwned: null, loopType: null,
       audioRequests: { ...this.counts },
     };
+  }
+  async status() {
+    const data = await this.call('mediaplayer', 'player_get_play_status');
+    if (data?.code === 0 && !Object.hasOwn(data, 'info')) return this.unreadableStatus();
     let info;
     try { info = typeof data.info === 'string' ? JSON.parse(data.info) : data.info; } catch {}
     if (!info || !Number.isInteger(info.status)) throw new Error('音箱播放状态不可用。');
@@ -177,19 +185,39 @@ export class MiNASpeaker {
       audioRequests: { ...this.counts },
     };
   }
+  async getVolume() {
+    const data = await this.call('mediaplayer', 'player_get_play_status');
+    let info;
+    try { info = typeof data?.info === 'string' ? JSON.parse(data.info) : data?.info; } catch {}
+    if (data?.code !== 0 || !Number.isInteger(info?.volume) || info.volume < 0 || info.volume > 100) {
+      throw Object.assign(new Error('暂时读不到音箱音量，请检查连接后重试。'), { code: 'SPEAKER_VOLUME_UNREADABLE' });
+    }
+    return { volume: info.volume };
+  }
+  async setVolume(volume) {
+    if (!Number.isInteger(volume) || volume < 0 || volume > 100) {
+      throw Object.assign(new Error('音量请输入 0–100 的整数。'), { code: 'SPEAKER_VOLUME_INVALID' });
+    }
+    const result = await this.call('mediaplayer', 'player_set_volume', { volume });
+    if (result?.code !== 0) throw new Error('音箱未接受操作。');
+    const actual = await this.getVolume().catch(() => ({ volume: null }));
+    return { accepted: true, requestedVolume: volume, ...actual, volumeVerified: actual.volume === volume };
+  }
   async playProbe() {
     return this.playAudio(makeProbeAudio(), '.wav', 'audio/wav', 18);
   }
-  async playFile(file, duration, beforeSubmit) {
+  async playFile(file, duration, beforeSubmit, onProgress) {
     const extension = extname(file).toLowerCase();
     const contentType = { '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg' }[extension];
     if (!contentType) throw new SpeakerPlaybackError('FAMILY_AUDIO_FORMAT', '音箱播放只支持 MP3、WAV 或 OGG，请重新选择音频。');
     let audio;
     try { audio = await readFile(file); }
     catch { throw new SpeakerPlaybackError('FAMILY_AUDIO_READ', '读不到已保存的音频，请检查曲库文件或磁盘是否可用。'); }
-    return this.playAudio(audio, extension, contentType, duration, true, beforeSubmit);
+    return this.playAudio(audio, extension, contentType, duration, true, beforeSubmit, onProgress);
   }
-  async playAudio(audio, extension, contentType, duration, waitForRead = false, beforeSubmit) {
+  async playAudio(audio, extension, contentType, duration, waitForRead = false, beforeSubmit, onProgress) {
+    const address = this.audioAddress();
+    if (isIP(address) !== 4) throw new SpeakerPlaybackError('FAMILY_AUDIO_OFFLINE', '所选网卡未连接或没有唯一的 IPv4 地址，无法传输音频。');
     if (this.server) { this.server.close(); this.server.closeAllConnections(); this.server = null; }
     this.counts = { get: 0, head: 0, matchedGet: 0, invalidRange: 0 };
     const route = '/' + randomUUID() + extension;
@@ -197,17 +225,18 @@ export class MiNASpeaker {
     let readStarted;
     const firstRead = new Promise(resolve => { readStarted = resolve; });
     this.server = audioServer(audio, route, this.counts, contentType, () => {
-      if (startedAt === null) { startedAt = Date.now(); readStarted(startedAt); }
+      if (startedAt === null) { startedAt = Date.now(); onProgress?.('audio-read'); readStarted(startedAt); }
     });
     let failure = new SpeakerPlaybackError('FAMILY_AUDIO_SERVER', '未能启动音频传输，请检查面板选中的电脑网卡。');
     try {
       await new Promise((resolve, reject) => {
         this.server.once('error', reject);
-        this.server.listen(0, this.localAddress, resolve);
+        this.server.listen(0, address, resolve);
       });
-      const url = 'http://' + this.localAddress + ':' + this.server.address().port + route;
+      const url = 'http://' + address + ':' + this.server.address().port + route;
       failure = new SpeakerPlaybackError('FAMILY_SPEAKER_PLAY_COMMAND', '未能下发播放指令，请检查小爱是否在线，再试一次。');
       if (beforeSubmit && !await beforeSubmit()) throw failure;
+      onProgress?.('sending');
       await this.call('mediaplayer', 'player_play_music', musicMessage(url));
       this.ownsPlayback = true;
       this.canResume = true;
@@ -217,6 +246,7 @@ export class MiNASpeaker {
       const loop = await this.call('mediaplayer', 'player_set_loop', { type: 2, media: 'common' });
       if (loop?.code !== 0) throw failure;
       if (waitForRead) {
+        if (startedAt === null) onProgress?.('waiting-audio');
         failure = new SpeakerPlaybackError('FAMILY_AUDIO_TRANSFER_TIMEOUT', '播放指令已送达，但音箱没有开始读取歌曲。请确认电脑和音箱在同一局域网，并检查所选网卡。');
         let timer;
         try { await Promise.race([firstRead, new Promise((_, reject) => {
@@ -250,8 +280,11 @@ export class MiNASpeaker {
     else await this.call('mediaplayer', 'player_play_operation', { action: action === 'stop' ? 'pause' : action });
     if (action === 'stop') {
       this.releasePlayback();
+      // The pause command was accepted. A failed status read must not strand the previous track.
+      const state = await this.status().catch(() => this.unreadableStatus());
+      return { accepted: true, operation: 'stopped', ...state };
     }
-    return { accepted: true, operation: action === 'stop' ? 'stopped' : action, ...await this.status() };
+    return { accepted: true, operation: action, ...await this.status() };
   }
   async say(text) {
     if (this.control) await this.control.say(text);

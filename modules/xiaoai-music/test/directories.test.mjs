@@ -219,6 +219,21 @@ test('playlist write failure and unreadable files cannot be treated as successfu
   await assert.rejects(h.library.clearMissing(lists),/Synthetic list failure/); assert.deepEqual(await readFile(h.library.file),before);
 });
 
+test('retrying a saved song repairs its failed index write without replaying the old rejection', async t => {
+  const h = await harness(t);
+  const persist = h.library.persist.bind(h.library);
+  h.library.persist = async () => { throw new FamilySongError('FAMILY_DIRECTORY', 'Synthetic index failure'); };
+  h.library.addSources([{ id: 'retry', title: 'Synthetic retry', durationSec: 3 }]);
+  const first = await h.library.request('retry'); await assert.rejects(h.library.wait(first.id));
+  h.library.persist = persist;
+  const retry = await h.library.request('retry');
+  assert.equal(retry.reused, true);
+  assert.equal((await h.library.wait(retry.id)).id, first.id);
+  assert.equal(h.library.indexError, '');
+  const stored = JSON.parse(await readFile(h.library.file, 'utf8'));
+  assert.ok(stored.directories[0].records.some(record => record.id === first.id));
+});
+
 test('a saved song whose index write failed is retained by cleanup and recovered on reopening', async t => {
   const h = await harness(t), first = await h.generate('first'); const { lists } = await listsFor(h,[first.id]);
   const persist = h.library.persist.bind(h.library); h.library.persist = async () => { throw new FamilySongError('FAMILY_DIRECTORY','Synthetic index failure'); };
@@ -234,11 +249,27 @@ test('an index failure after physical deletion does not restore playlist referen
   assert.deepEqual(lists.get(list.id).ids,[]); assert.equal(h.library.status().entries.length,0); await assert.rejects(readFile(entry.absoluteFile),{code:'ENOENT'});
 });
 
+test('an unreadable primary file is unavailable until the path is accessible again', async t => {
+  const h = await harness(t), entry = await h.generate();
+  const present = h.library.filePresent.bind(h.library);
+  h.library.filePresent = async () => { throw new Error('Synthetic access failure'); };
+  await h.library.checkPaths();
+  assert.equal(h.library.status().entries[0].available, false);
+  assert.equal(h.library.entries.get(entry.id).available, false);
+  h.library.filePresent = present;
+  await h.library.checkPaths();
+  assert.equal(h.library.status().entries[0].available, true);
+  assert.equal(h.library.entries.get(entry.id).available, true);
+});
+
 test('an external copy prevents implicit deletion of a primary file; cleanup preserves playable shared copies', async t => {
   const h = await harness(t), entry = await h.generate(), external = join(h.root,'external'); await cp(h.library.root,external,{recursive:true}); await h.library.add(external);
   const externalId = h.library.directories()[1].id, { lists, list } = await listsFor(h,[entry.id]);
   await assert.rejects(h.library.remove(entry.id,{directoryId:externalId}),/外部目录只读/);
   await assert.rejects(h.library.remove(entry.id),/先选择|请进入/);
-  await unlink(entry.absoluteFile); await h.library.checkPaths(); assert.equal((await h.library.clearMissing(lists)).removed,0);
+  await unlink(entry.absoluteFile); await h.library.checkPaths();
+  assert.equal(h.library.entries.get(entry.id).available, true);
+  assert.equal(h.library.status().entries[0].available, true);
+  assert.equal((await h.library.clearMissing(lists)).removed,0);
   assert.deepEqual(lists.get(list.id).ids,[entry.id]); assert.equal((await h.library.get(entry.id)).absoluteFile,join(external,entry.file));
 });

@@ -23,6 +23,7 @@ async function harness({ firstUse = false, dialogue = false, music = { entries: 
       if (path === '/speaker/wake/pinyin') return { ok: true, readings: ['xiao ban'] };
       if (path === '/speaker/wake/save') { wakeSaved = true; return { ok: true, wake: body }; }
       if (path === '/reminders') return { ok: true, reminders: [] };
+      if (path === '/companion/session/check') return { ...status(), catalogVerified: true, sessionToolCalls: 0 };
       if (path === '/settings/options') return { ok: true, voices: { options: [{ id: '', label: '跟随宿主' }] } };
       if (path === '/onboarding/complete') { assert.ok(checked && wakeSaved); complete = true; return status(); }
     }
@@ -151,6 +152,9 @@ test('first-use panel gates music until storage, connection and names, with opti
   assert.equal(switchProps().disabled, true);
   await h.button('完成配置，进入模块').props.onClick(); h.render();
   assert.equal(h.button('完成配置，进入模块'), undefined);
+  await h.button('静音检查模型与曲库').props.onClick(); h.render();
+  assert.ok(h.nodes().some(n => n.children.includes('本轮未能确认曲库调用。')));
+  assert.equal(h.requests.some(r => r.path === '/speaker/action' || r.path === '/companion/voice/check'), false);
   assert.equal(notice(), undefined);
   assert.equal(switchProps().disabled, false);
   assert.ok(h.nodes().some(n => n.props.title === '歌曲与歌单'));

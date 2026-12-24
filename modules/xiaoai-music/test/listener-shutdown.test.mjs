@@ -9,6 +9,7 @@ import vm from 'node:vm';
 import { SpeakerProbe, matchSavedSongSources, WAKE_ACK_LEAD_IN_MS } from '../lib/speaker/probe.mjs';
 import { recognitionRows } from '../lib/speaker/recognition.mjs';
 import { DAILY_PLAYLIST_ID, makeDailyPlaylist } from '../lib/songs/playlists.mjs';
+import { SongBatch } from '../lib/songs/batch.mjs';
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -20,27 +21,39 @@ async function fixture() {
   const preferenceWait = deferred(), preferenceStarted = deferred();
   const cancelWait = deferred(), cancelStarted = deferred();
   const sessionWait = deferred(), sessionStarted = deferred();
+  const connectionWait = deferred(), connectionStarted = deferred();
   const syncWait = deferred(), syncStarted = deferred();
   const reminderWait = deferred(), reminderStarted = deferred(), reminderStatusWait = deferred(), reminderStatusStarted = deferred();
   const hold = { preference: false, cancel: false, session: false, sync: false, reminder: false, reminderStatus: false };
-  let connections = 0, arms = 0, sessions = 0, pauses = 0, tick, ownPlayback = { phase: 'idle' };
+  let connections = 0, arms = 0, sessions = 0, pauses = 0, songInits = 0, companionInits = 0, ackAcquires = 0, tick, ownPlayback = { phase: 'idle' };
   let reminderCallbacks, reminderCleanups = 0, loginPhase = 'idle';
   const reminderAudio = [];
+  const acknowledgementTexts = [];
   let records = [];
-  const speaker = { conversations: async () => { arms++; return []; }, conversationsSince: async () => records,
+  const speaker = { conversations: async () => {
+      arms++;
+      if (hold.armFailure) throw Object.assign(new Error('Synthetic expired session'), { code: 'HISTORY_SERVICE' });
+      return [];
+    }, conversationsSince: async () => {
+      if (hold.history) throw new Error('Synthetic cloud error');
+      return records;
+    }, audioReady: () => !hold.offline,
     close: async () => {}, operate: async action => { if (action === 'pause') pauses++; }, releasePlayback() {},
     status: async () => { if (hold.reminderStatus) { reminderStatusStarted.resolve(); await reminderStatusWait.promise; } return { playback: 'paused' }; } };
   let sessionError = null;
   const service = { status: () => ({ session: { error: sessionError } }),
     ensureSession: async () => {
       sessions++;
+      if (hold.sessionUnavailable) throw new Error('Synthetic model session unavailable');
       if (hold.session) { sessionStarted.resolve(); await sessionWait.promise; }
       sessionError = hold.damagedMapping ? { code: 'FAMILY_SESSION_STORAGE', message: 'synthetic damaged mapping' } : null;
       if (sessionError) throw Object.assign(new Error(sessionError.message), sessionError);
       return {};
     },
     cancel: () => { if (hold.cancel) { cancelStarted.resolve(); return cancelWait.promise; } }, close: async () => {},
-    converse: async text => { questions.push(text); return { text: '隔离无声回复', suppressSpeech: true }; },
+    converse: async (text, options) => { await service.ensureSession();
+      if (options?.isCurrent && !options.isCurrent()) return { suppressSpeech: true };
+      questions.push(text); return { text: '隔离无声回复', suppressSpeech: true }; },
     prepare: async () => ({ file: 'synthetic-reminder.wav', duration: 1, cleanup: async () => { reminderCleanups++; } }) };
   class Cursor {
     constructor() { this.state = { since: 0, claimed: [] }; }
@@ -73,8 +86,12 @@ async function fixture() {
   const exports = {
     './lib/companion/onboarding.mjs': { setupOnboarding: (api, runtime) => runtime(api) },
     './lib/speaker/cursor.mjs': { VoiceCursor: Cursor },
-    './lib/speaker/windows.mjs': { loadWindowsCredentials: async () => ({}), saveWindowsCredentials: async () => {} },
-    './lib/speaker/mina.mjs': { connectSpeaker: async () => { connections++; return speaker; }, verifySpeakerLogin: async () => {}, historyFailure: () => ({}) },
+    './lib/speaker/windows.mjs': { loadWindowsCredentials: async (_, options) => {
+      if (hold.offline && !options?.cloudOnly) throw new Error('Synthetic adapter offline');
+      return {};
+    }, saveWindowsCredentials: async () => {} },
+    './lib/speaker/mina.mjs': { connectSpeaker: async () => { connections++;
+      if (hold.connection) { connectionStarted.resolve(); await connectionWait.promise; } return speaker; }, verifySpeakerLogin: async () => {}, historyFailure: () => ({}) },
     './lib/speaker/probe.mjs': { SpeakerProbe, matchSavedSongSources, WAKE_ACK_LEAD_IN_MS },
     './lib/speaker/recognition.mjs': { recognitionRows },
     './lib/speaker/model.mjs': { askProbeModel: async () => '', MODEL_TOKEN_BUDGET: 120, MODEL_TEST_QUESTION: '隔离' },
@@ -83,15 +100,21 @@ async function fixture() {
     'node:fs/promises': { readFile, mkdir: async () => {} }, 'node:path': { join, dirname },
     './lib/songs/library.mjs': { FamilySongError: class extends Error {}, songFailure: () => ({}) },
     './lib/songs/playback.mjs': { FamilyPlayback: Playback },
+    './lib/songs/batch.mjs': { SongBatch },
     './lib/songs/playlists.mjs': { DAILY_PLAYLIST_ID, SongPlaylists: Lists, makeDailyPlaylist },
-    './lib/songs/runtime.mjs': { createFamilySongs: async () => ({ library }) },
+    './lib/songs/runtime.mjs': { createFamilySongs: async () => { songInits++;
+      if (hold.songsUnavailable) throw Error('Synthetic library unavailable'); return { library }; } },
     './lib/songs/storage.mjs': { resourcePaths: () => ({ cursorFile: join(root, 'cursor.json'), listenerFile: join(root, 'listener.json') }) },
     './lib/companion/speech.mjs': { createDialogueSpeech: () => ({}) },
-    './lib/companion/wake-audio.mjs': { createWakeAudio: () => ({ close: async () => {} }) },
-    './lib/companion/runtime.mjs': { companionFailure: () => ({}), createFamilyCompanion: async () => service },
+    './lib/companion/wake-audio.mjs': { createWakeAudio: () => ({ close: async () => {}, acquire: async text => {
+      ackAcquires++; acknowledgementTexts.push(text); return { file: 'synthetic-ack.wav', duration: 1, isCurrent: () => true, cleanup: async () => {} };
+    } }) },
+    './lib/companion/runtime.mjs': { companionFailure: () => ({}), createFamilyCompanion: async () => {
+      companionInits++; if (hold.companionUnavailable) throw Error('Synthetic companion unavailable'); return service;
+    } },
     './lib/speaker/wake-ai.mjs': { suggestWakeNames: async () => ({ ok: true }) },
     './lib/speaker/wake.mjs': { validateWakeConfig: value => value, wakeReadings: () => [],
-      WakePreference: class { async open() {} get() { return undefined; } } },
+      WakePreference: class { async open() {} get() { return { names: ['小伴'], greetingNames: [], acknowledgement: '隔离固定应答' }; } } },
     './lib/songs/local-audio.mjs': { createLocalAudioHandler: () => () => {} },
     './lib/songs/resource-check.mjs': { checkResourceCopy: async () => ({ ok: true }) },
     './lib/speaker/listener.mjs': { ListenerPreference: Preference },
@@ -126,8 +149,8 @@ async function fixture() {
   const request = { method: 'POST', socket: { remoteAddress: '127.0.0.1' },
     headers: { host: '127.0.0.1:3080', 'content-type': 'application/json' }, body: {} };
   return { hold, questions, preferenceWait, preferenceStarted, cancelWait, cancelStarted,
-    sessionWait, sessionStarted, syncWait, syncStarted, reminderWait, reminderStarted, reminderStatusWait, reminderStatusStarted,
-    reminderAudio, reminderCleanups: () => reminderCleanups,
+    sessionWait, sessionStarted, connectionWait, connectionStarted, syncWait, syncStarted, reminderWait, reminderStarted, reminderStatusWait, reminderStatusStarted,
+    reminderAudio, acknowledgementTexts, reminderCleanups: () => reminderCleanups,
     loginPhase: value => { loginPhase = value; },
     deliverReminder: beforeSubmit => reminderCallbacks.deliver({ id: 'synthetic-reminder', text: 'Synthetic prompt' },
       { isCurrent: () => true, beforeSubmit }),
@@ -135,22 +158,79 @@ async function fixture() {
     post: (path, body = {}) => routes.get(path)({ ...request, body }), tick: () => tick(), unload: () => disposers[0](),
     records: (query = '小伴，关闭期间的问题') => { records = [{ time: Date.now() + 1, requestId: 'synthetic-request', query }]; },
     ownPlayback: value => { ownPlayback = value; },
-    counts: () => ({ connections, arms, sessions, pauses }), status: () => routes.get('/status')(),
+    counts: () => ({ connections, arms, sessions, pauses, songInits, companionInits, ackAcquires }), status: () => routes.get('/status')(),
   };
 }
 
 async function verifyShutdowns() {
   {
+    const h = await fixture(); h.hold.armFailure = true;
+    assert.equal((await h.post('/speaker/listener/start')).ok, false);
+    assert.equal((await h.status()).listener.active, false);
+    h.hold.armFailure = false;
+    assert.equal((await h.post('/speaker/listener/start')).listener.active, true);
+    assert.equal(h.counts().connections, 2, 'a failed first cloud read must get a fresh connection on retry');
+    await h.unload();
+  }
+  {
+    const h = await fixture(); h.hold.offline = true;
+    const connected = await h.post('/speaker/listener/start');
+    assert.equal(connected.listener?.active, true, 'cloud history must not depend on the audio adapter');
+    assert.equal(connected.listener.audioReady, false);
+    assert.equal((await h.post('/speaker/check')).ok, false, 'first setup cannot verify an offline audio adapter');
+    h.records('小伴，播放测试歌曲'); await h.tick(); await settle();
+    assert.deepEqual(h.questions, []); assert.equal(h.counts().pauses, 0);
+    assert.match((await h.status()).probe.lastError, /网卡/);
+    h.hold.offline = false;
+    h.records('普通内容'); await h.tick();
+    h.records('小伴，恢复后的新问题'); await h.tick(); await settle();
+    assert.deepEqual(h.questions, ['恢复后的新问题']);
+    assert.equal((await h.status()).listener.audioReady, true);
+    assert.equal((await h.post('/speaker/check')).ok, true);
+    h.hold.history = true;
+    await h.tick(); await h.tick(); await h.tick();
+    assert.equal((await h.status()).listener.active, false);
+    await h.unload();
+  }
+  {
+    const h = await fixture(); await h.post('/speaker/listener/start');
+    const result = await h.post('/speaker/action', { action: 'wake-ack', text: '不得使用请求中的替代文字' });
+    assert.equal(result.ok, true, 'Manual acknowledgement must use the saved reply');
+    assert.deepEqual(h.acknowledgementTexts, ['隔离固定应答']);
+    assert.deepEqual(h.reminderAudio, ['sister-dialogue']);
+    assert.equal(h.counts().sessions, 0); assert.equal(h.counts().songInits, 0);
+    await h.unload();
+  }
+  {
+    const h = await fixture(); h.hold.sessionUnavailable = true; h.hold.songsUnavailable = true; h.hold.companionUnavailable = true;
+    assert.equal((await h.post('/speaker/listener/start')).listener.active, true);
+    h.records('小伴'); await h.tick(); await settle(); await settle();
+    assert.equal(h.counts().sessions, 0, 'Bare wake must not initialize a model session');
+    assert.equal(h.counts().companionInits, 0, 'Bare wake must not create the companion service');
+    assert.equal(h.counts().songInits, 0, 'Bare wake must not initialize the song library');
+    assert.equal(h.counts().ackAcquires, 1);
+    assert.deepEqual(h.reminderAudio, ['sister-dialogue']);
+    assert.equal((await h.status()).probe.lastAction, 'wake-ack');
+    assert.equal((await h.post('/songs/check')).ok, false);
+    h.records('小伴，隔离问题'); await h.tick(); await settle();
+    assert.equal((await h.status()).probe.response.failedStage, 'session');
+    h.records('小伴'); await h.tick(); await settle(); await settle();
+    assert.equal(h.counts().ackAcquires, 2, 'A broken library must not disable cached acknowledgement');
+    await h.unload();
+  }
+  {
     const h = await fixture();
     h.hold.damagedMapping = true;
     assert.equal((await h.post('/speaker/listener/start')).listener.active, true);
+    assert.equal(h.counts().sessions, 0);
+    h.records('小伴，能聊天吗'); await h.tick(); await settle();
     h.records('小伴，暂停播放'); await h.tick(); await settle();
-    assert.equal(h.counts().pauses, 1);
+    assert.equal(h.counts().pauses, 2);
     h.records('小伴，继续播放'); await h.tick(); await settle();
     assert.equal((await h.status()).probe.lastAction, 'resume');
     h.records('小伴，能聊天吗'); await h.tick(); await settle();
     assert.deepEqual(h.questions, []);
-    assert.equal(h.counts().pauses, 1);
+    assert.equal(h.counts().pauses, 3);
     assert.equal((await h.status()).listener.active, true);
     h.hold.damagedMapping = false;
     h.records('小伴，恢复后聊天'); await h.tick(); await settle();
@@ -171,6 +251,7 @@ async function verifyShutdowns() {
   for (const phase of ['preference', 'cancel']) {
     const h = await fixture();
     await h.post('/speaker/listener/start');
+    await h.post('/companion/voice/check');
     h.hold[phase] = true;
     const closing = h.post('/speaker/end');
     await h[phase + 'Started'].promise;
@@ -195,11 +276,11 @@ async function verifyShutdowns() {
     assert.equal((await h.status()).connected, false);
   }
   {
-    const h = await fixture(); h.hold.session = true;
-    const starting = h.post('/speaker/listener/start'); await h.sessionStarted.promise;
-    await h.post('/speaker/end');
-    h.sessionWait.resolve(); await starting;
-    assert.equal(h.counts().arms, 0, 'A late session startup cannot rearm a closed entry');
+    const h = await fixture(); h.hold.connection = true;
+    const starting = h.post('/speaker/listener/start'); await h.connectionStarted.promise;
+    const closing = h.post('/speaker/end');
+    h.connectionWait.resolve(); await starting; await closing;
+    assert.equal(h.counts().arms, 0, 'A late connection cannot rearm a closed entry');
     assert.equal((await h.status()).listener.active, false);
     await h.unload();
   }
@@ -251,7 +332,7 @@ async function verifyShutdowns() {
     h.reminderWait.resolve(); assert.equal((await preview).ok, true);
     assert.deepEqual(h.reminderAudio, []); await h.unload();
   }
-  return { cases: 15, noVoice: true, noAccounts: true };
+  return { cases: 19, noVoice: true, noAccounts: true };
 }
 
 if (process.env.FAMILY_LISTENER_SHUTDOWN_CHILD === '1') {
@@ -273,6 +354,6 @@ if (process.env.FAMILY_LISTENER_SHUTDOWN_CHILD === '1') {
         else { try { resolve(JSON.parse(output)); } catch { reject(new Error('Invalid isolated shutdown result')); } }
       });
     });
-    assert.deepEqual(result, { cases: 15, noVoice: true, noAccounts: true });
+    assert.deepEqual(result, { cases: 19, noVoice: true, noAccounts: true });
   });
 }

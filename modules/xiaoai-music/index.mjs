@@ -11,6 +11,7 @@ import { readFile, mkdir } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { FamilySongError, songFailure } from './lib/songs/library.mjs';
 import { FamilyPlayback } from './lib/songs/playback.mjs';
+import { SongBatch } from './lib/songs/batch.mjs';
 import { DAILY_PLAYLIST_ID, SongPlaylists, makeDailyPlaylist } from './lib/songs/playlists.mjs';
 import { resourcePaths } from './lib/songs/storage.mjs';
 import { companionFailure } from './lib/companion/runtime.mjs';
@@ -41,6 +42,9 @@ export function localPost(req) {
 }
 
 export function speakerFailure(error) {
+  if (['SPEAKER_VOLUME_INVALID', 'SPEAKER_VOLUME_UNREADABLE'].includes(error?.code)) {
+    return { code: error.code, message: error.message };
+  }
   if (typeof error?.code === 'string' && error.code.startsWith('HISTORY_')) {
     const detail = historyFailure(error);
     const message = detail.code === 'HISTORY_NETWORK' ? '连接小米语音记录服务超时，请检查网络后重试。'
@@ -72,7 +76,8 @@ export function speakerFailure(error) {
 export default {
   id: 'xiaoai-music',
   name: '小爱音箱',
-  version: '0.16.0',
+  navGroup: 'express',
+  version: '0.17.0',
   api: 1,
   description: '小爱音箱接入、歌曲与歌单播放、提醒、称呼拼音匹配与识别日志。',
   defaults: { networkInterface: '', speakerDevice: '', resourceRoot: '' },
@@ -89,6 +94,7 @@ async function setupRuntime(api) {
     let lastModel = { checked: false };
     let songs;
     let songsInit;
+    let songBatch;
     let playback;
     let playlists;
     let companion;
@@ -105,6 +111,7 @@ async function setupRuntime(api) {
     let listenerRetryAt = 0;
     let listenerError = null;
     let historyFailureStreak = 0;
+    let connectFailures = 0;
     let savingLoginDevice = false;
     const resourceRoot = api.settings().resourceRoot || api.dataDir();
     const resources = resourcePaths(resourceRoot);
@@ -114,7 +121,9 @@ async function setupRuntime(api) {
         if (disposed || shutdowns || loginPending() || reminderPreviewing || companion?.status().session?.busy || reminderDialogue?.status().busy) return false;
         if (playback && !['idle', 'paused', 'stopped', 'completed', 'failed'].includes(playback.status().phase)) return false;
         try {
-          const state = await (await prepare()).status();
+          const device = await prepare();
+          if (device.audioReady?.() === false) return false;
+          const state = await device.status();
           return !disposed && !shutdowns && !loginPending() && !reminderPreviewing && !reminderDialogue?.status().busy &&
             ['idle', 'paused', 'stopped'].includes(state.playback);
         }
@@ -181,7 +190,7 @@ async function setupRuntime(api) {
       if (connecting) return connecting;
       connecting = (async () => {
         const settings = api.settings();
-        const credentials = await loadWindowsCredentials(settings.networkInterface);
+        const credentials = await loadWindowsCredentials(settings.networkInterface, { cloudOnly: true });
         speaker = await connectSpeaker(credentials, settings.speakerDevice, saveWindowsCredentials);
         return speaker;
       })();
@@ -218,6 +227,21 @@ async function setupRuntime(api) {
       })();
       try { return await companionInit; } finally { companionInit = null; }
     }
+    function ensurePlayback() {
+      if (!playback) playback = new FamilyPlayback({ library: {}, log: api.log, getSpeaker: async () => {
+        try {
+          const device = await prepare();
+          if (device.audioReady?.() === false) throw new FamilySongError('FAMILY_AUDIO_OFFLINE', '所选网卡不可用，请检查连接后再播放。');
+          return device;
+        }
+        catch (error) {
+          const failure = speakerFailure(error);
+          if (failure.code === 'SPEAKER_OPERATION_FAILED') throw error;
+          throw new FamilySongError(failure.code, failure.message);
+        }
+      } });
+      return playback;
+    }
     async function ensureSongs() {
       if (songs) return songs;
       if (!songsInit) songsInit = (async () => {
@@ -226,14 +250,10 @@ async function setupRuntime(api) {
         const savedLists = new SongPlaylists({ file: resources.playlistsFile, library: service.library });
         await savedLists.open();
         playlists = savedLists;
-        playback = new FamilyPlayback({ library: service.library, log: api.log, getSpeaker: async () => {
-          try { return await prepare(); }
-          catch (error) {
-            const failure = speakerFailure(error);
-            if (failure.code === 'SPEAKER_OPERATION_FAILED') throw error;
-            throw new FamilySongError(failure.code, failure.message);
-          }
-        } });
+        ensurePlayback().library = service.library;
+        songBatch = new SongBatch(service, { file: resources.batchFile });
+        await songBatch.open();
+        if (disposed) await songBatch.close();
         songs = service;
         return songs;
       })();
@@ -362,40 +382,31 @@ async function setupRuntime(api) {
       if (!current()) return { cancelled: true };
       await prepare();
       if (!current()) return { cancelled: true };
-      const service = await ensureCompanion();
-      if (!current()) return { cancelled: true };
-      try { await service.ensureSession(); }
-      catch (error) {
-        if (!['FAMILY_SESSION_STORAGE', 'FAMILY_SESSION_RESOLVE'].includes(error.code)) throw error;
-      }
-      if (!current()) return { cancelled: true };
-      if (!probe) probe = new SpeakerProbe({ speaker, cursor, familyAction, sessionRouting: true,
-        preferLocalControls: () => ['FAMILY_SESSION_STORAGE', 'FAMILY_SESSION_RESOLVE'].includes(service.status().session?.error?.code),
+      if (!probe) probe = new SpeakerProbe({ speaker, cursor, familyAction, sessionRouting: true, log: api.log,
+        preferLocalControls: () => ['FAMILY_SESSION_STORAGE', 'FAMILY_SESSION_RESOLVE'].includes(companion?.status().session?.error?.code),
         getWakeConfig: () => wakePreference.get(),
         onInvalidate: () => { familyIntent++; return companion?.cancel(); },
         ask: async (text, options) => {
           if (!options.isCurrent()) return '';
-          if (service.status().session?.error) {
-            await service.ensureSession();
-            if (!options.isCurrent()) return '';
-          }
+          const service = await ensureCompanion();
+          if (!options.isCurrent()) return '';
           const own = playback?.status();
           if (!own?.selected && !own?.playlist) await speaker.operate('pause');
           if (!options.isCurrent()) return '';
-          return (await ensureCompanion()).converse(text, options);
+          return service.converse(text, options);
         },
         prepareAnswer: async (text, options) => options.leadInMs > 0
           ? wakeAudio.acquire(text) : (await ensureCompanion()).prepare(text, options),
         answerFailure: error => companionFailure(error).message,
-        playAnswer: async (prepared, { isCurrent }) => {
+        playAnswer: async (prepared, { isCurrent, onProgress }) => {
           const intent = ++familyIntent;
-          await ensureSongs();
+          const player = ensurePlayback();
           const currentAnswer = () => isCurrent() && (prepared.isCurrent?.() ?? true);
           if (!currentAnswer() || intent !== familyIntent) return { cancelled: true };
-          await playback.audio({ id: 'sister-dialogue', absoluteFile: prepared.file, duration: prepared.duration }, { isCurrent: currentAnswer });
-          await playback.task;
+          await player.audio({ id: 'sister-dialogue', absoluteFile: prepared.file, duration: prepared.duration }, { isCurrent: currentAnswer, onProgress });
+          await player.task;
           if (!currentAnswer()) return { cancelled: true };
-          if (playback.error) throw new FamilySongError(playback.error.code, playback.error.message);
+          if (player.error) throw new FamilySongError(player.error.code, player.error.message);
           return { accepted: true, voice: 'family-dialogue', engine: prepared.engine, fallback: prepared.fallback,
             conversion: prepared.conversion };
         },
@@ -404,14 +415,24 @@ async function setupRuntime(api) {
     }
     function startResident() {
       if (listenerStarting) return listenerStarting;
+      const epoch = listenerEpoch;
       listenerStarting = (async () => {
         try {
           const result = await beginListening(true);
-          if (!result.cancelled) { listenerError = null; listenerRetryAt = 0; historyFailureStreak = 0; }
+          if (!result.cancelled && epoch === listenerEpoch && !disposed && !shutdowns) {
+            listenerError = null; listenerRetryAt = 0; historyFailureStreak = 0; connectFailures = 0;
+          }
           return result;
         } catch (error) {
-          listenerError = error?.code?.startsWith('FAMILY_SESSION') ? companionFailure(error) : speakerFailure(error);
-          listenerRetryAt = Date.now() + 60000;
+          if (disposed || shutdowns || epoch !== listenerEpoch || !preference.enabled) throw error;
+          const failure = speakerFailure(error);
+          if (failure.code !== listenerError?.code) api.log?.warn?.('语音入口连接未完成：' + failure.code);
+          listenerError = failure;
+          // A failed first cloud read must not pin every retry to the same expired session.
+          if (probe && !probe.active() && !playback?.selected && !speaker?.ownsPlayback) {
+            lastProbe = probe.status(); probe = undefined; speaker = undefined;
+          }
+          listenerRetryAt = Date.now() + Math.min(60000, 4000 * 2 ** Math.min(connectFailures++, 4));
           throw error;
         } finally { listenerStarting = undefined; }
       })();
@@ -425,12 +446,14 @@ async function setupRuntime(api) {
         model: lastModel,
         login: login.status(),
         songs: songStatus,
+        batchGeneration: songBatch?.status() || null,
         playback: playback?.status() || { phase: 'idle' },
         playlists: playlists?.status() || [],
         dailyPlaylist: makeDailyPlaylist(songStatus.entries),
         storage: { root: resourceRoot, songs: songs?.library.root || resources.songRoot },
         companion: companion?.status() || { checked: false, voiceChecked: false },
-        listener: { enabled: preference.enabled, active: Boolean(probe?.active() && probe?.persistent),
+        listener: { enabled: preference.enabled, active: Boolean(probe?.listening() && probe?.persistent),
+          audioReady: speaker ? speaker.audioReady?.() !== false : null,
           starting: Boolean(listenerStarting), retrySeconds: Math.max(0, Math.ceil((listenerRetryAt - Date.now()) / 1000)),
           error: preference.error || listenerError, wakeError: wakePreference.error },
         stage: 'resident-family-session',
@@ -499,7 +522,7 @@ async function setupRuntime(api) {
         ? '称呼已保存，语音生成失败。' : '称呼已保存。' };
     });
     api.route('/capabilities', async () => ({ ok: true,
-      module: 'xiaoai-music', version: '0.16.0',
+      module: 'xiaoai-music', version: '0.17.0',
       tools: [{ name: 'xiaoai_music', parameters: { type: 'object', properties: PLAYBACK_PROPERTIES, required: ['action'], additionalProperties: false } },
         { name: 'xiaoai_reminder', parameters: { type: 'object', properties: REMINDER_PROPERTIES, required: ['action'], additionalProperties: false } }],
       moduleCalls: { playback: "api.use('xiaoai-music').execute(args)", reminders: "api.use('xiaoai-music').remind(args)" },
@@ -573,7 +596,19 @@ async function setupRuntime(api) {
     post('/speaker/check', async () => {
       const device = await prepare();
       const records = await device.conversations();
-      return { connected: true, historyReadable: true, historyCount: records.length, ...await device.status() };
+      if (device.audioReady?.() === false) return { ok: false, code: 'FAMILY_AUDIO_OFFLINE', connected: true,
+        audioReady: false, historyReadable: true, message: '云端记录可读，但所选网卡不可用。请检查网卡连接后重试。' };
+      return { connected: true, audioReady: true, historyReadable: true, historyCount: records.length, ...await device.status() };
+    });
+    post('/speaker/volume/get', async () => (await prepare()).getVolume());
+    post('/speaker/volume/set', async body => {
+      if (!Number.isInteger(body?.volume) || body.volume < 0 || body.volume > 100) {
+        return { ok: false, code: 'SPEAKER_VOLUME_INVALID', message: '音量请输入 0–100 的整数。' };
+      }
+      const result = await (await prepare()).setVolume(body.volume);
+      return { ...result, message: result.volumeVerified ? '音箱音量已设为 ' + result.volume + '%。'
+        : result.volume === null ? '音量指令已发送，暂时无法确认。请点击「读取音量」查看。'
+        : '音量指令已发送，音箱当前回报 ' + result.volume + '%。请稍后读取确认。' };
     });
     post('/speaker/history/check', async () => {
       const records = await (await prepare()).conversationsSince(cursor.state.since || Date.now());
@@ -583,7 +618,7 @@ async function setupRuntime(api) {
       if (wakePreference.error) return { ok: false, ...wakePreference.error };
       const records = await (await prepare()).conversations();
       return { records: recognitionRows(records, wakePreference.get(), probe?.observations),
-        listenerActive: Boolean(probe?.active()),
+        listenerActive: Boolean(probe?.listening()), audioReady: speaker?.audioReady?.() !== false,
         message: '最近10条云端识别文字；匹配按当前已保存称呼计算。处理结果仅保留本轮接入的最近30条，重载后清空。读取不会补执行旧指令。' };
     });
     post('/speaker/arm', async () => {
@@ -599,7 +634,7 @@ async function setupRuntime(api) {
     });
     post('/speaker/action', async (body) => {
       if (!probe) throw new Error('未开启测试。');
-      const result = await probe.act(body.action);
+      const result = await probe.act(body.action, body.action === 'wake-ack' ? wakeReply() : undefined);
       return { result, probe: probe.status() };
     });
     post('/speaker/end', async () => {
@@ -608,16 +643,18 @@ async function setupRuntime(api) {
         try { await preference.setEnabled(false); }
         finally { await dispose({ gateHeld: true }); }
       } finally { shutdowns--; }
-      listenerError = null; listenerRetryAt = 0; historyFailureStreak = 0;
+      listenerError = null; listenerRetryAt = 0; historyFailureStreak = 0; connectFailures = 0;
       return status();
     });
     post('/companion/session/check', async body => {
       const service = await ensureCompanion();
       const session = await service.ensureSession();
-      const prompt = body.followup === true ? '上一轮查到的妈妈歌曲总共几首？用刚才的上下文回答，不要调用播放接口。'
-        : '这是一次隔离接口检查。请调用xiaoai_music的catalog，只回答现有妈妈歌曲共几首；不要播放或改变任何设置。';
-      const result = await session.ask(prompt, { readOnly: true });
-      return { dialoguePreview: result.text, sessionToolCalls: result.toolCalls, ...status() };
+      const followup = body.followup === true;
+      const prompt = followup ? '上一轮查到的曲库共几首？只使用上下文回答，不调用工具。'
+        : '静音检查 ' + Date.now() + '。每轮校验码都不同，历史答案已失效。请立即调用 xiaoai_music，action 为 catalog。仅原样回复本次工具返回的 reply 字段（数量和新校验码），无需引号或说明。';
+      const result = await session.ask(prompt, { readOnly: true, checkCatalog: !followup });
+      return { ...status(), dialoguePreview: result.text, sessionToolCalls: result.toolCalls, catalogVerified: !followup,
+        message: followup ? '已完成上下文检查，未验证本轮曲库调用。' : '静音检查通过，模型已在本轮查询曲库并正确回答数量。' };
     });
     post('/companion/check', async () => {
       const dialoguePreview = await (await ensureCompanion()).ask('我今天有点累，陪我说两句。');
@@ -640,7 +677,7 @@ async function setupRuntime(api) {
     };
     const directoryChange = operation => serializeDirectoryChange(async () => {
       await ensureSongs();
-      if (playback.selected || songs.library.status().jobs.some(job => ['queued','generating'].includes(job.state))) {
+      if (playback.selected || songBatch.status()?.running || songs.library.status().jobs.some(job => ['queued','generating'].includes(job.state))) {
         return { ok: false, message: '请先停止本轮播放，并等待歌曲生成结束，再更新目录。' };
       }
       return operation();
@@ -657,6 +694,20 @@ async function setupRuntime(api) {
       return { deleted: result.entry.id, affectedPlaylists: result.affectedPlaylists, ...status() };
     }));
     post('/songs/search', async (body) => ({ candidates: await (await ensureSongs()).search(body.query) }));
+    post('/songs/batch/start', async body => {
+      await ensureSongs();
+      const voice = body?.mode === 'cover' && body.voice === '' ? getVoiceOptions(api).singing?.id || '' : body?.voice;
+      await songBatch.start({ ...body, voice });
+      return status();
+    });
+    post('/songs/batch/stop', async body => {
+      if (!songBatch) throw new FamilySongError('FAMILY_BATCH_CHANGED', '没有可停止的批量任务，请刷新进度。');
+      songBatch.stop(body?.id);
+      return status();
+    });
+    post('/songs/batch/resume', async body => { await ensureSongs(); await songBatch.resume(body?.id); return status(); });
+    post('/songs/batch/retry', async body => { await ensureSongs(); await songBatch.retryFailed(body?.id, body?.itemId); return status(); });
+    post('/songs/batch/dismiss', async body => { await ensureSongs(); await songBatch.dismiss(body?.id); return status(); });
     post('/songs/generate', async (body) => {
       if (body.play === true) probe?.invalidate();
       const intent = body.play === true ? ++familyIntent : null;
@@ -677,10 +728,10 @@ async function setupRuntime(api) {
       await playback.entry(body.id);
       return status();
     });
-    post('/songs/pause', async () => { probe?.invalidate(); await ensureSongs(); await playback.pause(); return status(); });
-    post('/songs/resume', async () => { await ensureSongs(); await playback.resume(); return status(); });
-    post('/songs/stop', async () => { probe?.invalidate(); familyIntent++; await ensureSongs(); await playback.stop(); return status(); });
-    post('/songs/next', async () => { probe?.invalidate(); familyIntent++; await ensureSongs(); await playback.next(); return status(); });
+    post('/songs/pause', async () => { probe?.invalidate(); await ensurePlayback().pause(); return status(); });
+    post('/songs/resume', async () => { await ensurePlayback().resume(); return status(); });
+    post('/songs/stop', async () => { probe?.invalidate(); familyIntent++; await ensurePlayback().stop(); return status(); });
+    post('/songs/next', async () => { probe?.invalidate(); familyIntent++; await ensurePlayback().next(); return status(); });
     post('/songs/playlist/save', async body => {
       await ensureSongs();
       const playlist = await playlists.save(body.name, body.ids);
@@ -693,7 +744,7 @@ async function setupRuntime(api) {
     });
     post('/songs/playlist/update', async body => {
       await ensureSongs();
-      const playlist = await playlists.update(body.id, { name: body.name, ids: body.ids });
+      const playlist = await playlists.update(body.id, { name: body.name, ids: body.ids, expectedIds: body.expectedIds });
       return { playlist, ...status() };
     });
     post('/songs/playlist/add', async body => {
@@ -752,7 +803,8 @@ async function setupRuntime(api) {
         speaker?.releasePlayback?.();
         probe = undefined; speaker = undefined;
         listenerError = { code: 'HISTORY_RECONNECT_PENDING', message: '语音记录暂不可读，稍后自动重连。' };
-        listenerRetryAt = Date.now() + 60000;
+        api.log?.warn?.('连续三次读取语音记录失败，正在重新连接。');
+        listenerRetryAt = Date.now() + 4000;
       }
     }, '小爱家庭入口');
     api.on('config', async (next, previous) => {
@@ -764,12 +816,13 @@ async function setupRuntime(api) {
     });
     api.onDispose(async () => {
       disposed = true;
-      const closing = Promise.allSettled([reminders.close(), reminderDialogue?.close(), wakeAudio.close()]);
+      const closing = Promise.allSettled([songBatch?.close(), reminders.close(), reminderDialogue?.close(), wakeAudio.close()]);
       try {
         const results = await closing;
         if (results.some(result => result.status === 'rejected')) throw new Error('家庭提醒收尾未完成。');
       } finally { await dispose(); await companion?.close(); }
     });
     warmWakeAudio();
-    return { status, execute: callFamily, remind: callReminder, wakeSaved: wakePreference.saved };
+    return { status, execute: callFamily, remind: callReminder, wakeSaved: wakePreference.saved,
+      audioReady: () => Boolean(speaker) && speaker.audioReady?.() !== false };
 }

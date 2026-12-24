@@ -39,13 +39,18 @@ export class DirectoryLibrary {
   }
   get entries() {
     const merged = new Map();
+    const indexed = new Set();
     for (const dir of this.dirs) for (const record of dir.records) {
+      if (dir.id === 'primary') indexed.add(record.id);
       const old = merged.get(record.id);
       const available = dir.phase === 'ready' && !record.missing && !record.unreadable;
       if (!old || available && !old.available) merged.set(record.id, { ...record.entry, id: record.id, available });
     }
     const primary = this.dirs.find(dir => dir.id === 'primary');
-    if (primary?.phase === 'ready') for (const [id, entry] of this.primary.entries) merged.set(id, { ...entry, available: !primary.records.find(r => r.id === id)?.missing });
+    if (primary?.phase === 'ready') for (const [id, entry] of this.primary.entries) {
+      // A new render can be ready before its directory index is written.
+      merged.set(id, { ...entry, available: !indexed.has(id) || merged.get(id)?.available === true });
+    }
     return merged;
   }
   enqueue(fn) { const result = this.tail.then(fn); this.tail = result.catch(() => {}); return result; }
@@ -105,6 +110,10 @@ export class DirectoryLibrary {
       known.add(key(join(root, file)));
       records.push({ id: entry.id, file, sha: entry.audioSha256, entry, public: managed.publicEntry(entry), managed: true });
     }
+    const durations = new Map();
+    for (const dir of this.dirs) for (const record of dir.records) {
+      if (!durations.has(record.id)) durations.set(record.id, record.entry.duration);
+    }
     let skipped = 0;
     const walk = async folder => {
       for (const item of await readdir(folder, { withFileTypes: true })) {
@@ -114,8 +123,7 @@ export class DirectoryLibrary {
         if (!item.isFile() || !['.mp3','.wav','.ogg'].includes(extname(item.name).toLowerCase()) || known.has(key(file))) continue;
         if (invalidPrefixes.has(/-([a-f0-9]{12})\]\.mp3$/i.exec(item.name)?.[1])) continue;
         const sha = await hashFile(file), id = hash('local-audio-v1:' + sha);
-        const previous = this.dirs.flatMap(d => d.records).find(r => r.id === id);
-        const duration = previous?.entry.duration || await this.durationOf(file);
+        const duration = durations.get(id) || await this.durationOf(file);
         if (!(duration > 0) || !Number.isFinite(duration)) { skipped++; continue; }
         const source = { id: 'local:' + sha, title: basename(file, extname(file)), artists: '', durationSec: duration };
         const entry = { id, source, duration, audioSha256: sha, createdAt: '', identity: { voice: { role: 'local' }, parameters: { pitch: 0 } } };
@@ -152,12 +160,15 @@ export class DirectoryLibrary {
       else { if (!old.directoryIds.includes(dir.id)) old.directoryIds.push(dir.id); old.available ||= available; old.readOnly &&= !primaryManaged; }
     }
     const primary = this.dirs.find(d => d.id === 'primary');
-    for (const item of this.primary.status().entries) {
+    const snapshot = this.primary.status();
+    for (const item of snapshot.entries) {
       const old = all.get(item.id);
-      all.set(item.id, { ...withDisplayDetails(item, this.primary.entries.get(item.id)), directoryIds: [...new Set([...(old?.directoryIds || []),'primary'])],
-        available: (primary?.phase === 'ready' && !primary.records.find(r => r.id === item.id)?.missing) || old?.available === true, readOnly: false });
+      const indexed = old?.directoryIds.includes('primary');
+      all.set(item.id, { ...withDisplayDetails(item, this.primary.entries.get(item.id)),
+        directoryIds: indexed ? old.directoryIds : [...(old?.directoryIds || []), 'primary'],
+        available: old?.available === true || (!indexed && primary?.phase === 'ready'), readOnly: false });
     }
-    return { entries: [...all.values()], jobs: this.primary.status().jobs, directories: this.directories(), indexError: this.indexError || '' };
+    return { entries: [...all.values()], jobs: snapshot.jobs, directories: this.directories(), indexError: this.indexError || '' };
   }
   async add(path) {
     return this.enqueue(async () => {
@@ -220,7 +231,7 @@ export class DirectoryLibrary {
   }
   addSources(sources) { return this.primary.addSources(sources); }
   async request(...args) {
-    return this.enqueue(async () => {
+    const result = await this.enqueue(async () => {
     await this.checkPaths(); if (this.dirs.find(d => d.id === 'primary')?.phase !== 'ready') throw fail('新增歌曲保存目录不可用，请恢复原保存目录后刷新；其他位置可作为外部目录添加。');
     const result = await this.primary.request(...args);
     const job = this.primary.jobs.get(result.id);
@@ -230,6 +241,15 @@ export class DirectoryLibrary {
     }
     return result;
     });
+    if (result.reused && result.state === 'ready') {
+      // Retry an earlier failed index write outside the directory queue itself.
+      const indexing = this.rememberPrimary();
+      const job = this.primary.jobs.get(result.id);
+      if (job) job.indexPromise = indexing;
+      try { await indexing; }
+      catch (error) { this.indexError = error.message; throw error; }
+    }
+    return result;
   }
   rememberPrimary() { return this.enqueue(async () => {
     const dir = this.dirs.find(d => d.id === 'primary');

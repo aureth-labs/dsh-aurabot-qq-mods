@@ -18,22 +18,37 @@ async function harness(t, options = {}) {
   let behavior = async () => '中，我听着呢。';
   const globalConfig = { voice: { engine: 'edge' }, model: { provider: 'isolated-provider', model: 'isolated-model', reasoningEffort: 'low' } };
   const baseline = JSON.stringify(globalConfig);
+  const toolApi = {
+    restrict(value) { assert.deepEqual(value, { allow: [] }); masked = true; return () => { masked = false; }; },
+    register(tool) { assert.equal(tools.has(tool.name), false); tools.set(tool.name, tool); return () => tools.delete(tool.name); },
+    guard(fn) { guards.push(fn); return () => guards.splice(guards.indexOf(fn), 1); },
+  };
+  if (options.newTools) {
+    toolApi.getAll = (scope) => {
+      assert.equal(scope, agent);
+      return [
+        ...[...tools.keys()].map(name => ({ name })),
+        ...(!masked ? [{ name: 'isolated-global-tool' }] : []),
+        ...(options.foreignScopedTool ? [{ name: 'isolated-foreign-scoped-tool' }] : []),
+      ];
+    };
+  } else {
+    toolApi.presentAs = (mode) => { assert.equal(presentation, 'code'); assert.equal(mode, 'native'); presentation = mode; return () => { presentation = 'code'; }; };
+    toolApi.schemas = (scope) => {
+      assert.equal(scope, agent);
+      return [
+        ...[...tools.keys()].map(name => ({ name })),
+        ...(!masked ? [{ name: 'isolated-global-tool' }] : []),
+        ...(presentation !== 'native' ? [{ name: 'run_code' }] : []),
+        ...(options.foreignScopedTool ? [{ name: 'isolated-foreign-scoped-tool' }] : []),
+      ];
+    };
+  }
   const agent = { id: 'family-session', session: { id: 'family-session' }, status: 'idle',
     ctx: {
       on(name, fn) { assert.equal(name, 'session/event'); listeners.add(fn); return () => listeners.delete(fn); },
       systemPrompt: { variable(name, fn) { assert.equal(variables.has(name), false); variables.set(name, fn); return () => variables.delete(name); } },
-      tools: {
-        presentAs(mode) { assert.equal(presentation, 'code'); assert.equal(mode, 'native'); presentation = mode; return () => { presentation = 'code'; }; },
-        restrict(value) { assert.deepEqual(value, { allow: [] }); masked = true; return () => { masked = false; }; },
-        register(tool) { assert.equal(tools.has(tool.name), false); tools.set(tool.name, tool); return () => tools.delete(tool.name); },
-        guard(fn) { guards.push(fn); return () => guards.splice(guards.indexOf(fn), 1); },
-        schemas(scope) { assert.equal(scope, agent); return [
-          ...[...tools.keys()].map(name => ({ name })),
-          ...(!masked ? [{ name: 'isolated-global-tool' }] : []),
-          ...(presentation !== 'native' ? [{ name: 'run_code' }] : []),
-          ...(options.foreignScopedTool ? [{ name: 'isolated-foreign-scoped-tool' }] : []),
-        ]; },
-      },
+      tools: toolApi,
     },
     whenIdle() { return live ? live.idle.promise : Promise.resolve(); },
     cancel(cause) {
@@ -81,15 +96,18 @@ async function harness(t, options = {}) {
   if (options.modernModelSelection) {
     delete controller.agents.selectForNextRequest;
     agent.model = { select(selection) { selections.push(selection); } };
-    delete agent.ctx.tools.presentAs;
-    presentation = 'native';
-    agent.ctx.tools.selectExecutor = () => ({
-      describe: tools => ({ schemas: options.invalidNativeExecutor ? [{ name: 'unrelated-tool' }] : tools.map(tool => ({ name: tool.name })) }),
-    });
+    if (!options.newTools) {
+      delete agent.ctx.tools.presentAs;
+      presentation = 'native';
+      agent.ctx.tools.selectExecutor = () => ({
+        describe: tools => ({ schemas: options.invalidNativeExecutor ? [{ name: 'unrelated-tool' }] : tools.map(tool => ({ name: tool.name })) }),
+      });
+    }
   }
-  const dsh = { workspaceRegistry: registry, sessions: { flush: async () => { flushes++; return true; } }, get: name => {
+  const dsh = { llm: options.llm, workspaceRegistry: registry, sessions: { flush: async () => { flushes++; return true; } }, get: name => {
     if (name === 'sessionController') return controller;
     if (name === 'workspaceRegistry') return registry;
+    if (name === 'agentDefaultModel') return { currentSelection: () => options.hostDefault };
     throw new Error('Unexpected DSH service');
   } };
   const api = { dsh, config: () => globalConfig,
@@ -237,4 +255,136 @@ test('current DSH rejects an unexpected native executor schema', async t => {
   const service = await h.service();
   await assert.rejects(service.ensure(), { code: 'FAMILY_SESSION_SCOPE' });
   assert.deepEqual(h.calls, []);
+});
+
+test('DSH 0.3 tool registry exposes only the family tool without legacy presentation APIs', async t => {
+  const h = await harness(t, { newTools: true, modernModelSelection: true });
+  const service = await h.service();
+  await service.ensure();
+  assert.equal(typeof h.agent.ctx.tools.presentAs, 'undefined');
+  assert.equal(typeof h.agent.ctx.tools.schemas, 'undefined');
+  assert.equal(typeof h.agent.ctx.tools.selectExecutor, 'undefined');
+  assert.equal(h.masked, true);
+  assert.deepEqual(service.status().toolNames, ['xiaoai_music']);
+  assert.ok(h.guards.some(fn => fn({ name: 'isolated-global-tool' })));
+  assert.equal(h.guards.some(fn => fn({ name: 'xiaoai_music' })), false);
+  assert.deepEqual(await service.ask('DSH 0.3 check', { readOnly: true }),
+    { text: '中，我听着呢。', suppressSpeech: false, toolCalls: 0 });
+});
+
+test('DSH 0.3 tool registry still rejects an unexpected visible tool', async t => {
+  const h = await harness(t, { newTools: true, modernModelSelection: true, foreignScopedTool: true });
+  const service = await h.service();
+  await assert.rejects(service.ensure(), { code: 'FAMILY_SESSION_SCOPE' });
+  assert.equal(h.masked, true);
+  assert.deepEqual(service.status().toolNames, []);
+  assert.deepEqual(h.calls, []);
+});
+
+test('rejects an unregistered provider or wrong model on the next turn without changing the configured route', async t => {
+  let providers = [{ id: 'isolated-provider' }], id = 'isolated-model';
+  const h = await harness(t, { newTools: true, modernModelSelection: true, llm: {
+    listProviders: () => providers, resolveModelInfo: async provider => ({ provider, id }),
+  } });
+  const service = await h.service();
+  await service.ensure();
+  providers = [{ id: 'another-provider' }];
+  await assert.rejects(service.ask('missing provider'), { code: 'FAMILY_SESSION_MODEL' });
+  providers = ['isolated-provider'];
+  id = 'wrong-model';
+  await assert.rejects(service.ask('missing model'), { code: 'FAMILY_SESSION_MODEL' });
+  assert.equal(h.inputs.length, 0);
+  id = 'isolated-model';
+  await service.ask('restored');
+  assert.equal(h.inputs.length, 1);
+});
+
+test('a missing route uses only the verified host default and recovers without rewriting config or replaying requests', async t => {
+  const options = { newTools: true, modernModelSelection: true,
+    hostDefault: { provider: 'selected-host', model: 'replacement' } };
+  let fault = 'NO_ADAPTER';
+  options.llm = {
+    listProviders: () => fault === 'NO_ADAPTER' ? ['selected-host'] : ['isolated-provider', 'selected-host'],
+    async resolveModelInfo(provider, model) {
+      if (fault && provider === 'isolated-provider') throw Object.assign(Error('private'), { code: fault });
+      return { provider, id: 'missing' === model ? 'different' : model };
+    },
+  };
+  const h = await harness(t, options), service = await h.service();
+  await service.ask('removed');
+  assert.equal(h.selections.at(-1).provider, 'selected-host');
+  fault = 'UNKNOWN_MODEL';
+  await service.ask('renamed');
+  assert.equal(h.selections.at(-1).model, 'replacement');
+  for (fault of ['AUTH', 'TIMEOUT', 'RATE_LIMIT']) {
+    await assert.rejects(service.ask('do not reroute'), { code: 'FAMILY_SESSION_MODEL' });
+  }
+  options.hostDefault.model = 'missing';
+  fault = 'NO_ADAPTER';
+  await assert.rejects(service.ask('no fallback'), { code: 'FAMILY_SESSION_MODEL' });
+  fault = '';
+  await service.ask('restored');
+  assert.equal(h.selections.at(-1).provider, 'isolated-provider');
+  assert.equal(h.inputs.length, 3);
+});
+
+test('DeepSeek account metadata can echo a nonexistent model, so verify the signed-in catalog before selection', async () => {
+  const { selectFamilyModel } = await import('../lib/companion/model-route.mjs');
+  const provider = 'deepseek-account';
+  let available = [{ provider, id: 'current' }];
+  const api = {
+    config: () => ({ model: { provider, model: 'removed' } }),
+    lib: () => ({ defaultModel: (_, config) => config.model }),
+    dsh: {
+      llm: { listProviders: () => [provider],
+        resolveModelInfo: async (provider, id) => ({ provider, id, name: id }),
+        listModels: async () => available },
+      get: () => ({ currentSelection: () => ({ provider, model: 'current' }) }),
+    },
+  };
+  assert.equal((await selectFamilyModel(api)).model, 'current');
+  available = [];
+  await assert.rejects(selectFamilyModel(api));
+  available = [{ id: 'removed' }];
+  assert.equal((await selectFamilyModel(api)).model, 'removed');
+});
+
+test('catalog check requires a fresh result in this turn and never exposes song data or controls', async t => {
+  const h = await harness(t, { newTools: true, modernModelSelection: true });
+  let ok = true;
+  const service = await h.service({ execute: async args => {
+    h.calls.push(args.action);
+    return { ok, songs: [{ title: 'private' }, {}], playlists: [] };
+  } });
+  const check = () => service.ask('check', { readOnly: true, checkCatalog: true });
+  let prior;
+  await assert.rejects(check(), { code: 'FAMILY_SESSION_CATALOG' });
+  h.setBehavior(async ({ invoke }) => {
+    assert.equal((await invoke({ action: 'play-song' })).code, 'FAMILY_SESSION_READ_ONLY');
+    assert.equal((await invoke({ action: 'status' })).code, 'FAMILY_SESSION_READ_ONLY');
+    const result = await invoke({ action: 'catalog' });
+    assert.equal(result.songs, undefined);
+    assert.equal(result.count, 2);
+    assert.match(result.reply, /^2-[a-f0-9]{8}$/);
+    prior = result.reply;
+    return result.reply;
+  });
+  assert.deepEqual(await check(), { text: '2', toolCalls: 1, suppressSpeech: false });
+  assert.deepEqual(h.calls, ['catalog']);
+  h.setBehavior(async ({ invoke }) => { await invoke({ action: 'catalog' }); return prior; });
+  await assert.rejects(check(), { code: 'FAMILY_SESSION_CATALOG' });
+  h.setBehavior(async () => '2');
+  await assert.rejects(check(), { code: 'FAMILY_SESSION_CATALOG' });
+  h.setBehavior(async ({ invoke }) => { await invoke({ action: 'catalog' }); return '3'; });
+  await assert.rejects(check(), { code: 'FAMILY_SESSION_CATALOG' });
+  ok = false;
+  await assert.rejects(check(), { code: 'FAMILY_SESSION_CATALOG' });
+});
+
+test('a silent check cannot cancel a queued question or reuse an earlier catalog response', async t => {
+  const h = await harness(t), service = await h.service();
+  const active = service.ask('ordinary');
+  await assert.rejects(service.ask('check', { checkCatalog: true }), { code: 'FAMILY_SESSION_BUSY' });
+  assert.equal((await active).text, '中，我听着呢。');
+  assert.equal(h.inputs.length, 1);
 });

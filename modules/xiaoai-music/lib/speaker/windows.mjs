@@ -1,15 +1,23 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { networkInterfaces } from 'node:os';
+
+export function speakerAddress(name, interfaces = networkInterfaces()) {
+  if (!name) return null;
+  const addresses = Object.entries(interfaces).find(([key]) => key.toLowerCase() === name.toLowerCase())?.[1] || [];
+  const ipv4 = addresses.filter(item => !item.internal && (item.family === 'IPv4' || item.family === 4) &&
+    !item.address.startsWith('169.254.') && item.address !== '0.0.0.0');
+  return ipv4.length === 1 ? ipv4[0].address : null;
+}
 
 // Existing vault script loads credentials only into the child process.
 // Its stdout is a private pipe; never surface it or stderr in errors/logs.
-export function loadWindowsCredentials(networkInterface = '', { allowMissing = false } = {}) {
+export function loadWindowsCredentials(networkInterface = '', { allowMissing = false, cloudOnly = false } = {}) {
   const script = [
     '$ErrorActionPreference="Stop"',
     '[Console]::OutputEncoding=[Text.Encoding]::UTF8',
     allowMissing ? '& $env:FAMILY_VAULT_SCRIPT -Action load-optional *> $null' : '& $env:FAMILY_VAULT_SCRIPT -Action load *> $null',
-    '$addresses=@([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.Name -eq $env:FAMILY_NETWORK_INTERFACE -and $_.OperationalStatus -eq "Up" } | ForEach-Object { $_.GetIPProperties().UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } | ForEach-Object { $_.Address.ToString() } })',
-    'if ($addresses.Count -ne 1) { throw "Network unavailable" }',
+    cloudOnly ? '$addresses=@($null)' : '$addresses=@([System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.Name -eq $env:FAMILY_NETWORK_INTERFACE -and $_.OperationalStatus -eq "Up" } | ForEach-Object { $_.GetIPProperties().UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } | ForEach-Object { $_.Address.ToString() } }); if ($addresses.Count -ne 1) { throw "Network unavailable" }',
     '[Console]::Write((@{userId=$env:L05C_TEST_USER;passToken=$env:L05C_TEST_TOKEN;deviceId=$env:L05C_TEST_DEVICE;localAddress=$addresses[0]} | ConvertTo-Json -Compress))',
   ].join(';');
   return new Promise((resolve, reject) => {
@@ -30,7 +38,11 @@ export function loadWindowsCredentials(networkInterface = '', { allowMissing = f
     child.once('close', (code) => {
       clearTimeout(timeout);
       if (code !== 0) return reject(new Error('现有凭据或音箱网卡不可用。'));
-      try { resolve(JSON.parse(output.replace(/^\uFEFF/, ''))); }
+      try {
+        const credentials = JSON.parse(output.replace(/^\uFEFF/, ''));
+        if (cloudOnly) credentials.getLocalAddress = () => speakerAddress(networkInterface);
+        resolve(credentials);
+      }
       catch { reject(new Error('凭据工具没有返回有效结果。')); }
       output = '';
     });

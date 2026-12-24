@@ -3,6 +3,7 @@ import { isAbsolute, join, resolve, parse } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { getVoiceOptions } from './settings.mjs';
+import { familyModelRoute, resolveFamilyModel, selectFamilyModel } from './model-route.mjs';
 
 const exists = async path => { try { await access(path); return true; } catch (error) { if (error.code === 'ENOENT') return false; throw error; } };
 export async function hasModuleData(root) {
@@ -30,14 +31,21 @@ export async function prepareStorage(value) {
   return root;
 }
 
-export function configuredFeatures(api) {
+export function configuredFeatures(api, modelCheck) {
   let voices;
   try { voices = getVoiceOptions(api); }
   catch { voices = { options: [], dialogue: { configured: false }, singing: { configured: false } }; }
-  let model = false, songs = false;
-  try { const selected = api.lib('core/llm.js').defaultModel(api.dsh, api.config()); model = Boolean(selected?.provider && selected?.model); } catch {}
+  let modelState = 'missing', modelLabel = '', modelReason, songs = false;
+  try {
+    const route = familyModelRoute(api);
+    const selected = modelCheck ? modelCheck(route) : route;
+    if (selected.provider && selected.model) modelLabel = selected.provider + ' / ' + selected.model;
+    modelState = selected.state;
+    modelReason = selected.reason;
+  } catch {}
+  const model = ['resolved', 'fallback'].includes(modelState) ? true : ['missing', 'unavailable', 'invalid'].includes(modelState) ? false : null;
   try { songs = typeof api.use('song')?.search === 'function'; } catch {}
-  return { original: songs, model, dialogue: model && voices.dialogue.configured,
+  return { original: songs, model, modelState, modelLabel, modelReason, dialogue: voices.dialogue.configured ? model : false,
     singing: songs && voices.singing.configured };
 }
 
@@ -56,9 +64,25 @@ export async function setupOnboarding(api, setupRuntime, { localPost, localReque
   let connectionCheck = 0;
   const signature = () => JSON.stringify([api.settings().networkInterface || '', api.settings().speakerDevice || '']);
   const blocked = () => ({ ok: false, code: 'XIAOAI_SETUP_REQUIRED', message: '请先完成首次配置，再使用此功能。' });
+  // Status is polled frequently. Never block the controls on model metadata or send a chat request here.
+  let cached;
+  function modelCheck(route) {
+    const { state, provider, model, backup } = route;
+    if (!backup && (state === 'missing' || state === 'unavailable')) { cached = undefined; return route; }
+    // DSH may return a fresh service proxy on every access. Compare the selected route instead.
+    const key = JSON.stringify([provider, model, state, backup?.provider, backup?.model, backup?.state]);
+    const same = cached?.key === key;
+    if (!same || Date.now() >= cached.expires) {
+      const entry = cached = { key, result: same ? cached.result : { provider, model, state: 'checking' }, expires: Date.now() + 30000 };
+      resolveFamilyModel(route).then(({ provider, model, state, reason }) => {
+        entry.result = { provider, model, state, reason };
+      }, () => { entry.result = { provider, model, state: 'unknown' }; });
+    }
+    return cached.result;
+  }
   const view = () => ({ resourceRoot: root, storageReady: Boolean(runtime), complete, confirmExisting,
-    speakerVerified: Boolean(verifiedConnection) && verifiedConnection === signature(), wakeSaved,
-    features: configuredFeatures(api) });
+    speakerVerified: Boolean(verifiedConnection) && verifiedConnection === signature() && runtime?.audioReady?.() !== false, wakeSaved,
+    features: configuredFeatures(api, modelCheck) });
   const status = () => ({ ...(runtime?.status() || { ok: true, connected: false, songs: { entries: [], jobs: [] }, playlists: [],
     playback: { phase: 'idle' }, listener: { enabled: false }, login: { phase: 'idle' }, storage: { root } }), onboarding: view() });
   const setupRoutes = new Set(['/status', '/settings/options', '/settings/save', '/songs/local-voice/check', '/speaker/check', '/speaker/login/start',
@@ -70,6 +94,11 @@ export async function setupOnboarding(api, setupRuntime, { localPost, localReque
     starting = (async () => {
       if (closed) throw new Error('模块已关闭。');
       const wrapped = { ...api, settings: () => ({ ...api.settings(), resourceRoot: root }),
+        ask: async options => {
+          if (!api.dsh || !api.lib || !api.config || options?.model) return api.ask(options);
+          const { provider, model } = await selectFamilyModel(api);
+          return api.ask({ ...options, model: { provider, model } });
+        },
         route: (path, handler) => api.route(path, async (...args) => {
           if (!complete && !setupRoutes.has(path)) return blocked();
           if (path === '/speaker/check' && !complete) {

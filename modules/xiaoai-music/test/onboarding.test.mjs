@@ -4,11 +4,23 @@ import { mkdtemp, readdir, readFile, mkdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import definition from '../index.mjs';
-import { setupOnboarding, prepareStorage } from '../lib/companion/onboarding.mjs';
+import { setupOnboarding, prepareStorage, configuredFeatures } from '../lib/companion/onboarding.mjs';
 import { resourcePaths } from '../lib/songs/storage.mjs';
 import { FamilyReminders } from '../lib/companion/reminders.mjs';
 
 globalThis.aurabot = { src: new URL('../', import.meta.url), lib: () => ({}) };
+
+test('saved model names alone cannot mark an absent provider as configured', () => {
+  const api = { dsh: { llm: { listProviders: () => [{ id: 'available' }] } },
+    config: () => ({ voice: { engine: 'windows' } }),
+    lib: () => ({ defaultModel: () => ({ provider: 'removed', model: 'old' }) }) };
+  assert.equal(configuredFeatures(api).model, false);
+  assert.equal(configuredFeatures(api).dialogue, false);
+  api.dsh.llm.listProviders = () => [{ provider: 'removed' }];
+  assert.equal(configuredFeatures(api).modelState, 'registered');
+  delete api.dsh.llm;
+  assert.equal(configuredFeatures(api).modelState, 'unknown');
+});
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'xiaoai-first-use-'));
@@ -23,6 +35,78 @@ async function fixture(t) {
     const part=relative(tmpdir(),root); assert.ok(part&&!isAbsolute(part)&&!part.startsWith('..')); await rm(root,{recursive:true,force:true}); });
   return {root,api,settings,routes,patches,timers,disposers,post:(path,body={})=>routes.get(path)({...req,body}),get:path=>routes.get(path)({...req,method:'GET'})};
 }
+
+test('metadata checks do not block status, cross account changes or mask an unloaded provider', async t => {
+  const h = await fixture(t);
+  let provider = 'first', active = true, release;
+  h.api.config = () => ({ voice: { engine: 'windows' } });
+  h.api.lib = () => ({ defaultModel: () => ({ provider, model: 'sample' }) });
+  h.api.dsh = { get llm() { return {
+    listProviders: () => active ? [provider] : [],
+    resolveModelInfo: async name => name === 'first' ? new Promise(resolve => { release = resolve; })
+      : { provider: name, id: name === 'second' ? 'sample' : 'wrong' },
+  }; } };
+  const instance = await definition.setup(h.api);
+  const features = () => instance.status().onboarding.features;
+  assert.equal(features().model, null);
+  provider = 'second';
+  assert.equal(features().model, null);
+  release({ provider: 'first', id: 'wrong' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(features().model, true);
+  assert.equal(features().dialogue, true);
+  active = false;
+  assert.equal(features().model, false);
+  active = true;
+  provider = 'third';
+  assert.equal(features().model, null);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(features().modelState, 'invalid');
+});
+
+test('status and background requests agree on fallback, changed default and return to the original provider', async t => {
+  const h = await fixture(t);
+  const original = { provider: 'primary', model: 'preferred' };
+  const calls = [];
+  let backup = { provider: 'host', model: 'one' }, restored = false, ask;
+  h.settings.resourceRoot = h.root;
+  h.api.config = () => ({ model: original });
+  h.api.lib = () => ({ defaultModel: () => original });
+  h.api.ask = async options => { calls.push(options.model); return 'ok'; };
+  h.api.dsh = {
+    get: name => name === 'agentDefaultModel' ? { currentSelection: () => backup } : null,
+    llm: {
+      listProviders: () => restored ? ['primary', 'host'] : ['host'],
+      listModels: async () => [{ id: 'one' }, { id: 'two' }, { id: 'preferred' }],
+    },
+  };
+  const instance = await setupOnboarding(h.api, async wrapped => {
+    ask = wrapped.ask;
+    return { status: () => ({ok:true}) };
+  }, {});
+  const features = () => instance.status().onboarding.features;
+  for (const model of ['one', 'two']) {
+    backup = { provider: 'host', model };
+    assert.equal(features().modelState, 'checking');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(features().modelLabel, 'host / ' + model);
+    assert.equal(features().modelState, 'fallback');
+    assert.equal(features().modelReason, 'unavailable');
+    assert.equal(features().model, true);
+    await ask({ text: 'isolated' });
+    assert.deepEqual(calls.at(-1), backup);
+  }
+  backup = { provider: 'host', model: 'not-in-catalog' };
+  await assert.rejects(ask({ text: 'blocked' }));
+  restored = true;
+  features();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(features().modelState,'resolved');
+  await ask({ text: 'isolated' });
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.at(-1), original);
+  assert.equal(h.patches.length, 0);
+});
 
 for (const store of ['listener', 'wake', 'reminders']) {
   test('isolates damaged ' + store + ' storage and preserves its original bytes', async t => {
@@ -195,14 +279,14 @@ test('unfinished setup resumes its chosen location and saved name but requires a
 });
 
 test('first-use completion requires connection and names; original playback does not require AI or singing', async t => {
-  const h=await fixture(t); let ticks=0;
+  const h=await fixture(t); let ticks=0, audioReady=true;
   const fakeRuntime=async api=>{
     const status=()=>({ok:true,storage:{root:api.settings().resourceRoot},listener:{enabled:false}});
     api.route('/status',async()=>status());
     api.route('/speaker/check',async()=>({ok:true,historyReadable:true}));
     api.route('/speaker/wake/save',async()=>({ok:true,wake:{names:['小伴']}}));
     api.every(1000,()=>{ticks++});
-    return {status,execute:async()=>({ok:true}),remind:async()=>({ok:true})};
+    return {status,audioReady:()=>audioReady,execute:async()=>({ok:true}),remind:async()=>({ok:true})};
   };
   const instance=await setupOnboarding(h.api,fakeRuntime,{localPost:r=>r.method==='POST',localRequest:()=>true});
   await h.post('/onboarding/storage',{root:join(h.root,'chosen')});
@@ -211,6 +295,10 @@ test('first-use completion requires connection and names; original playback does
   await h.post('/speaker/wake/save');
   h.settings.networkInterface='changed'; assert.equal((await h.post('/onboarding/complete')).ok,false);
   await h.post('/speaker/check');
+  audioReady=false;
+  assert.equal(instance.status().onboarding.speakerVerified,false);
+  assert.equal((await h.post('/onboarding/complete')).ok,false);
+  audioReady=true;
   const result=await h.post('/onboarding/complete'); assert.equal(result.ok,true);
   assert.equal(h.settings.setupComplete,true); assert.equal(result.onboarding.features.original,true);
   assert.equal(result.onboarding.features.dialogue,false); assert.equal(result.onboarding.features.singing,false);

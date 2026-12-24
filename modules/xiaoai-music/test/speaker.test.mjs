@@ -7,6 +7,7 @@ import { VoiceCursor } from '../lib/speaker/cursor.mjs';
 import { SpeakerProbe, parseProbeCommand, matchSavedSongSources } from '../lib/speaker/probe.mjs';
 import { decodeConversations, selectDevice, MiNASpeaker, historyFailure } from '../lib/speaker/mina.mjs';
 import { FAMILY_AUDIO_ID } from '../lib/speaker/transport.mjs';
+import { FamilyPlayback } from '../lib/songs/playback.mjs';
 import definition, { localPost } from '../index.mjs';
 
 async function makeCursor(t) {
@@ -305,6 +306,36 @@ test('conversation paging includes same-time records without duplicate boundarie
   const speaker = new MiNASpeaker({ history: async () => pages.shift() });
   assert.deepEqual((await speaker.conversationsSince(1000)).map((r) => r.requestId), ['new', 'middle', 'boundary']);
 });
+
+for (const accepted of [true, false]) {
+  test('switching songs with unavailable status and ' + (accepted ? 'accepted' : 'rejected') + ' stop', async () => {
+    const events = [];
+    const speaker = new MiNASpeaker({
+      control: { async operate(action) {
+        events.push(action);
+        if (!accepted) throw new Error('control rejected');
+      } },
+      async call(scope, method) { events.push(method); throw new Error('readback unavailable'); },
+    });
+    speaker.playFile = async file => { events.push(file); };
+    const player = new FamilyPlayback({
+      library: { wait: async () => {}, get: async id => ({ id, absoluteFile: id, duration: 1 }) },
+      getSpeaker: async () => speaker, schedule: () => {},
+    });
+    await player.entry('first');
+    await player.task;
+    if (accepted) {
+      await player.entry('second');
+      await player.task;
+      assert.deepEqual(events, ['first', 'pause', 'player_get_play_status', 'second']);
+      assert.equal(player.status().phase, 'playing');
+    } else {
+      await assert.rejects(player.entry('second'), { code: 'FAMILY_PLAYBACK_STOP' });
+      assert.deepEqual(events, ['first', 'pause']);
+      assert.equal(player.status().current, 'first');
+    }
+  });
+}
 
 test('non-advancing history cursor reports failure', async () => {
   const speaker = new MiNASpeaker({ history: async () => ({ records: [record(1200, 'same')], nextEndTime: 1200 }) });

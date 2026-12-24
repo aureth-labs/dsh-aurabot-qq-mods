@@ -1,16 +1,19 @@
 import { modelFailureMessage } from './model.mjs';
 import { historyFailure } from './mina.mjs';
-import { DEFAULT_WAKE_CONFIG, matchWakePrefix } from './wake.mjs';
+import { DEFAULT_WAKE_CONFIG, describeWakeMatch, describeRecordWake } from './wake.mjs';
 import { recordKey } from './cursor.mjs';
 
 export const WAKE_ACK_LEAD_IN_MS = 750;
+const HISTORY_WINDOW_MS = 300000;
+const RESPONSE_STAGES = ['session', 'thinking', 'preparing', 'queued', 'connecting', 'sending', 'waiting-audio', 'audio-read'];
+const RESPONSE_ENDS = ['delivered', 'handled', 'cancelled', 'failed'];
 
 export class SpeakerProbe {
   constructor({ speaker, cursor, ask, familyAction, prepareAnswer, playAnswer,
     answerFailure = error => modelFailureMessage(error?.code), onInvalidate, sessionRouting = false, preferLocalControls, getWakeConfig,
-    now = Date.now, lifetimeMs = 600000 }) {
+    now = Date.now, lifetimeMs = 600000, log }) {
     Object.assign(this, { speaker, cursor, ask, familyAction, prepareAnswer, playAnswer, answerFailure,
-      onInvalidate, sessionRouting, preferLocalControls, getWakeConfig, now, lifetimeMs });
+      onInvalidate, sessionRouting, preferLocalControls, getWakeConfig, now, lifetimeMs, log });
     this.until = 0;
     this.persistent = false;
     this.generation = 0;
@@ -20,18 +23,73 @@ export class SpeakerProbe {
     this.answerSince = 0;
     this.ignoredRecords = new Map();
     this.observations = new Map();
+    this.historySamples = [];
+    this.audioOffline = false;
+    this.audioSince = 0;
+    this.historyHealth = { lastSuccessAt: null, lastFailureAt: null, lastReadMs: null, lastRecordAt: null, consecutiveFailures: 0 };
+    this.response = null;
     this.stats = { polls: 0, handled: 0, duplicates: 0, failures: 0, historyFailures: 0,
       lastHistoryFailure: null, lastAction: '', lastError: '' };
   }
   active() { return this.persistent || this.until > this.now(); }
+  listening() {
+    const { lastSuccessAt, consecutiveFailures } = this.historyHealth;
+    return this.active() && lastSuccessAt !== null && this.now() - lastSuccessAt < 20000 && consecutiveFailures < 3;
+  }
+  checkAudio() {
+    const offline = this.speaker.audioReady?.() === false;
+    if (offline !== this.audioOffline) {
+      this.audioOffline = offline;
+      if (offline) this.log?.warn?.('所选音频网卡不可用，保留云端监听。');
+      else {
+        this.audioSince = this.now();
+        this.log?.info?.('音频网卡已恢复，等待新口令。');
+      }
+    }
+    return !offline;
+  }
   observe(record, outcome) {
     const key = recordKey(record);
     this.observations.set(key, outcome);
     while (this.observations.size > 30) this.observations.delete(this.observations.keys().next().value);
   }
   status() {
+    const sampledAt = this.now();
+    const recent = this.historySamples.filter(item => item.at >= sampledAt - HISTORY_WINDOW_MS);
     return { active: this.active(), persistent: this.persistent,
-      remainingSeconds: this.persistent ? null : Math.max(0, Math.ceil((this.until - this.now()) / 1000)), ...this.stats };
+      remainingSeconds: this.persistent ? null : Math.max(0, Math.ceil((this.until - this.now()) / 1000)), ...this.stats,
+      historyHealth: { ...this.historyHealth, sampledAt, windowMs: HISTORY_WINDOW_MS,
+        recentSuccesses: recent.filter(item => item.ok).length, recentFailures: recent.filter(item => !item.ok).length },
+      response: this.response ? { ...this.response, timings: { ...this.response.timings } } : null };
+  }
+  recordHistory(started, error, records = []) {
+    const at = this.now();
+    this.historySamples.push({ at, ok: !error });
+    this.historySamples = this.historySamples.filter(item => item.at >= at - HISTORY_WINDOW_MS).slice(-300);
+    this.historyHealth.lastReadMs = Math.max(0, at - started);
+    if (error) {
+      this.historyHealth.lastFailureAt = at; this.historyHealth.consecutiveFailures++;
+      this.stats.lastHistoryFailure = historyFailure(error);
+    }
+    else {
+      this.historyHealth.lastSuccessAt = at; this.historyHealth.consecutiveFailures = 0;
+      for (const record of records) if (Number.isFinite(record.time)) {
+        this.historyHealth.lastRecordAt = Math.max(this.historyHealth.lastRecordAt || 0, record.time);
+      }
+    }
+  }
+  responseStage(ticket, stage, error) {
+    const response = this.response;
+    if (!response || ticket !== this.responseTicket || RESPONSE_ENDS.includes(response.stage) ||
+        ![...RESPONSE_STAGES, ...RESPONSE_ENDS].includes(stage)) return;
+    const at = this.now();
+    response.timings[response.stage] = (response.timings[response.stage] || 0) + Math.max(0, at - response.updatedAt);
+    if (stage === 'failed') {
+      response.failedStage = response.stage;
+      if (/^[A-Z][A-Z0-9_]{1,79}$/.test(error?.code || '')) response.code = error.code;
+    }
+    response.stage = stage; response.updatedAt = at;
+    if (RESPONSE_ENDS.includes(stage)) response.totalMs = Math.max(0, at - response.startedAt);
   }
   async arm({ persistent = false } = {}) {
     persistent = persistent === true;
@@ -40,15 +98,19 @@ export class SpeakerProbe {
     this.persistent = false;
     this.invalidate();
     const ticket = this.generation;
-    await this.speaker.conversations(); // Fail before arming on an incompatible API.
+    const started = this.now();
+    try { const records = await this.speaker.conversations(); this.recordHistory(started, null, records); }
+    catch (error) { this.recordHistory(started, error); throw error; }
     if (ticket !== this.generation) return this.status();
-    await this.cursor.begin(this.now());
+    await this.cursor.begin(started);
     if (ticket !== this.generation) return this.status();
+    this.checkAudio();
     this.persistent = persistent;
     this.until = persistent ? 0 : this.now() + this.lifetimeMs;
     return this.status();
   }
   invalidate() {
+    this.responseStage(this.generation, 'cancelled');
     this.generation++;
     try { Promise.resolve(this.onInvalidate?.()).catch(() => {}); } catch {}
   }
@@ -81,7 +143,7 @@ export class SpeakerProbe {
       this.stats.lastError = '';
       return result;
     });
-    if (action === 'ask-test' || action === 'wake-ack') return this.answer(text, ticket, action);
+    if (action === 'ask-test' || action === 'wake-ack') return this.answer(text, ticket, action, at);
     return this.enqueue(action, text, ticket);
   }
   enqueue(action, text, ticket) {
@@ -89,28 +151,40 @@ export class SpeakerProbe {
     this.pending = operation.catch(() => {});
     return operation;
   }
-  async answer(text, ticket, action) {
+  async answer(text, ticket, action, recordAt = this.now()) {
     this.answersPending++;
+    const startedAt = this.now();
+    this.responseTicket = ticket;
+    this.response = { kind: action === 'wake-ack' ? 'wake' : 'answer',
+      stage: action === 'wake-ack' ? 'preparing' : 'session', startedAt, updatedAt: startedAt,
+      recordAgeMs: Math.max(0, startedAt - recordAt), timings: {} };
     let prepared;
     const isCurrent = () => this.active() && ticket === this.generation;
     try {
-      const answer = action === 'wake-ack' ? text : await this.ask(text || '一加一等于几？请只回答一句。', { isCurrent });
+      const answer = action === 'wake-ack' ? text : await this.ask(text || '一加一等于几？请只回答一句。', {
+        isCurrent, onProgress: stage => this.responseStage(ticket, stage) });
       if (!isCurrent()) return { cancelled: true };
       if (answer && typeof answer === 'object' && answer.suppressSpeech === true) {
         this.stats.lastAction = 'ask-test';
         this.stats.lastError = '';
+        this.responseStage(ticket, 'handled');
         return { suppressed: true };
       }
       if (typeof answer !== 'string' || !answer.trim()) throw new Error();
       const spoken = answer.trim().slice(0, 160);
       const leadInMs = action === 'wake-ack' ? WAKE_ACK_LEAD_IN_MS : 0;
+      this.responseStage(ticket, 'preparing');
       prepared = this.prepareAnswer ? await this.prepareAnswer(spoken, { leadInMs }) : spoken;
       if (!isCurrent()) return { cancelled: true };
-      return await this.enqueue(action === 'wake-ack' ? 'say-ack' : 'say-answer', prepared, ticket);
+      this.responseStage(ticket, 'queued');
+      const result = await this.enqueue(action === 'wake-ack' ? 'say-ack' : 'say-answer', prepared, ticket);
+      this.responseStage(ticket, result?.cancelled ? 'cancelled' : 'delivered');
+      return result;
     } catch (error) {
       if (!isCurrent()) return { cancelled: true };
       this.stats.failures++;
       this.stats.lastError = this.answerFailure(error);
+      this.responseStage(ticket, 'failed', error);
       throw new Error(this.stats.lastError);
     } finally {
       this.answersPending--;
@@ -126,13 +200,18 @@ export class SpeakerProbe {
       else if (action === 'pause') result = await this.speaker.operate('pause');
       else if (action === 'resume') result = await this.speaker.operate('play');
       else if (action === 'stop') result = await this.speaker.operate('stop');
-      else if (action === 'say-answer' || action === 'say-ack') result = this.playAnswer
-        ? await this.playAnswer(text, { isCurrent: () => this.active() && ticket === this.generation }) : await this.speaker.say(text);
+      else if (action === 'say-answer' || action === 'say-ack') {
+        this.responseStage(ticket, 'connecting');
+        result = this.playAnswer ? await this.playAnswer(text, {
+          isCurrent: () => this.active() && ticket === this.generation,
+          onProgress: stage => this.responseStage(ticket, stage) }) : await this.speaker.say(text);
+      }
       else throw new Error('不支持的测试操作。');
       this.stats.lastAction = action === 'say-answer' ? 'ask-test' : action === 'say-ack' ? 'wake-ack' : action;
       this.stats.lastError = '';
       return result;
-    } catch {
+    } catch (error) {
+      if (action === 'say-answer' || action === 'say-ack') throw error;
       this.stats.failures++;
       this.stats.lastError = '音箱或模型操作失败，请检查连接后重新开启测试。';
       throw new Error(this.stats.lastError);
@@ -143,9 +222,12 @@ export class SpeakerProbe {
     this.polling = true;
     let phase = 'history';
     let ticket = this.generation;
+    const historyStarted = this.now();
     try {
+      this.checkAudio();
       const records = await this.speaker.conversationsSince(this.cursor.state.since);
       if (!this.active() || ticket !== this.generation) return;
+      this.recordHistory(historyStarted, null, records);
       this.stats.polls++;
       if (this.stats.lastError === '语音记录读取失败；未将失败当作空记录。') this.stats.lastError = '';
       for (const record of records.sort((a, b) => a.time - b.time)) {
@@ -157,8 +239,10 @@ export class SpeakerProbe {
         const key = recordKey(record);
         if (this.ignoredRecords.has(key)) continue;
         const native = String(record.query || '').replace(/[\s，。！？、,.!?：:]/g, '');
+        const wakeConfig = this.getWakeConfig?.();
+        const match = describeRecordWake(record, records, wakeConfig);
         const action = parseProbeCommand(record.query, { sessionRouting: this.sessionRouting, preferLocalControls: this.preferLocalControls?.(),
-          wakeConfig: this.getWakeConfig?.() }) || (this.answersPending && record.time >= this.answerSince &&
+          wakeConfig, match }) || (this.answersPending && record.time >= this.answerSince &&
           /^(?:小爱同学|你好小爱)?(?:暂停(?:播放)?|停止(?:播放)?|别说了)(?:一下|吧)?$/.test(native)
           ? { action: 'cancel-answer' } : null);
         if (!action) {
@@ -178,13 +262,24 @@ export class SpeakerProbe {
           if (!this.observations.has(recordKey(record))) this.observe(record, '已领取的重复记录，不重复执行。');
           continue;
         }
+        if (!['pause', 'stop', 'cancel-answer'].includes(action.action) && (!this.checkAudio() || record.time < this.audioSince)) {
+          this.stats.failures++;
+          this.stats.lastError = this.audioOffline ? '已收到口令，但所选网卡不可用，未执行。网卡恢复后请重新说一次。'
+            : '口令早于网卡恢复时间，未补播。请重新说一次。';
+          this.observe(record, this.stats.lastError);
+          this.log?.warn?.(this.stats.lastError);
+          continue;
+        }
         this.stats.handled++;
         this.observe(record, '已接收，正在处理。');
         // Do not await a long model call: the next poll must still hear "stop".
         void this.act(action.action, action.text, record.time).then(result => {
           this.observe(record, result?.cancelled ? '处理已取消或被后续指令替代。'
             : result?.ok === false ? '处理未成功，请查看模块状态。' : '处理流程完成；实际播放效果以音箱为准。');
-        }, () => this.observe(record, this.stats.lastError || '处理失败，请查看模块状态。'));
+        }, () => {
+          this.observe(record, this.stats.lastError || '处理失败，请查看模块状态。');
+          this.log?.warn?.('口令处理失败：' + (this.response?.failedStage || action.action) + '。');
+        });
         ticket = this.generation;
       }
       phase = 'cursor-advance';
@@ -194,6 +289,7 @@ export class SpeakerProbe {
       if (!this.active() || ticket !== this.generation) return;
       this.stats.failures++;
       if (phase === 'history') {
+        this.recordHistory(historyStarted, error);
         this.stats.historyFailures++;
         this.stats.lastHistoryFailure = historyFailure(error);
         this.stats.lastError = '语音记录读取失败；未将失败当作空记录。';
@@ -203,13 +299,13 @@ export class SpeakerProbe {
   }
 }
 
-export function parseProbeCommand(query, { sessionRouting = false, preferLocalControls = false, wakeConfig } = {}) {
+export function parseProbeCommand(query, { sessionRouting = false, preferLocalControls = false, wakeConfig, match } = {}) {
   const raw = String(query || '');
   const clean = raw.replace(/[\s，。！？、,.!?：:]/g, '');
   // Keep an explicit invocation; spelling variants do not change the hardware wake word.
-  const prefix = matchWakePrefix(clean, wakeConfig);
-  if (!prefix) return null;
-  const text = clean.slice(prefix[0].length).replace(/^(?:啊|呀)/, '');
+  const invocation = match || describeWakeMatch(raw, wakeConfig);
+  if (!invocation.matched) return null;
+  const text = clean.slice(invocation.prefix.length).replace(/^(?:啊|呀)/, '');
   const command = text.replace(/^(?:请你?|麻烦你?|帮我|给我|帮忙|能不能|可以|先)+/, '');
   const control = command.replace(/^(?:我想|我要)/, '')
     .replace(/(?:一下|一会儿?|会儿|吧|啊|呀|呗|谢谢|好吗|好不好)+$/, '');
@@ -217,7 +313,7 @@ export function parseProbeCommand(query, { sessionRouting = false, preferLocalCo
   if (/^(?:停止(?:播放|音乐|唱歌)?|结束播放|停掉|停了|关掉(?:音乐|歌曲)|(?:别|不要)(?:播放|放|播|唱)了|不听了)$/.test(control)) return { action: 'stop' };
   if (sessionRouting) {
     if (preferLocalControls && text) {
-      const direct = parseProbeCommand(raw, { wakeConfig });
+      const direct = parseProbeCommand(raw, { wakeConfig, match: invocation });
       if (direct && direct.action !== 'ask-test') return direct;
     }
     let offset = 0;
@@ -225,7 +321,7 @@ export function parseProbeCommand(query, { sessionRouting = false, preferLocalCo
     for (const character of raw) {
       offset += character.length;
       if (!/[\s，。！？、,.!?：:]/.test(character)) consumed += character.length;
-      if (consumed === prefix[0].length) break;
+      if (consumed === invocation.prefix.length) break;
     }
     const spoken = raw.slice(offset).replace(/^[\s，。！？、,.!?：:]+/, '').replace(/^[啊呀][\s，。！？、,.!?：:]*/, '').trim();
     if (spoken) return { action: 'ask-test', text: spoken };

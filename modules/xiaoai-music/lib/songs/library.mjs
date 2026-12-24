@@ -150,6 +150,8 @@ export class SongLibrary {
     if (changedByRemoval()) throw new FamilySongError('FAMILY_ENTRY_BUSY', '这首歌曲正在删除或已被移除，请刷新曲库。');
     if (cached) {
       this.entries.set(id, cached);
+      // A later valid publication supersedes this instance's previous failure.
+      if (this.jobs.get(id)?.state === 'failed') this.jobs.delete(id);
       return { id, reused: true, state: 'ready', entry: this.publicEntry(cached) };
     }
     const previous = this.jobs.get(id);
@@ -160,6 +162,13 @@ export class SongLibrary {
       job.state = 'generating';
       const work = join(this.workRoot, randomUUID());
       try {
+        // Another instance can finish this version while this request is queued.
+        const cached = await this.readEntry(id, { allowMissing: true });
+        if (cached) {
+          this.entries.set(id, cached);
+          job.state = 'ready';
+          return cached;
+        }
         await mkdir(work, { recursive: true });
         const result = await recipe.render(work, provider => { job.stageProvider = provider; });
         if (!within(work, result.file) || !within(work, result.source) ||
@@ -172,7 +181,20 @@ export class SongLibrary {
         const destination = join(this.root, file);
         try { await copyFile(result.file, destination, constants.COPYFILE_EXCL); }
         catch (error) {
-          if (error.code === 'EEXIST') throw new FamilySongError('FAMILY_FILE_EXISTS', '目标目录已存在同名文件，未覆盖，请检查歌曲文件。');
+          if (error.code === 'EEXIST') {
+            // The winning writer copies audio before publishing its metadata.
+            // Wait briefly for that commit; a name alone never proves a cache hit.
+            for (let attempt = 0; attempt < 10; attempt++) {
+              const cached = await this.readEntry(id, { allowMissing: true });
+              if (cached) {
+                this.entries.set(id, cached);
+                job.state = 'ready';
+                return cached;
+              }
+              if (attempt < 9) await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            throw new FamilySongError('FAMILY_FILE_EXISTS', '目标目录已有同名音频，但没有可校验的完整歌曲记录，未覆盖原文件。');
+          }
           throw error;
         }
         const entry = { schema: 2, id, full: true, file, createdAt: new Date().toISOString(),

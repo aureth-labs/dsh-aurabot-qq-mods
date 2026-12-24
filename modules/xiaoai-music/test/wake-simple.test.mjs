@@ -5,6 +5,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WakePreference, matchWakePrefix } from '../lib/speaker/wake.mjs';
 
+test('Latin aliases survive saving, reopening and editing other names', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'xiaoai-alias-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = join(dir, 'wake.json');
+  const initial = { names: ['Lan Lan', '小绿'], pronunciations: ['lan lan', 'xiǎo lǜ'], greetingNames: [] };
+  await new WakePreference(file).save(initial);
+  const persisted = await new WakePreference(file).open();
+  assert.deepEqual(persisted.names, initial.names);
+  for (const input of ['蓝蓝', 'lanlan', 'LAN LAN', 'xiao lv', '小绿']) assert.ok(matchWakePrefix(input, persisted));
+});
+
 test('only main names and variants trigger; greeting-only legacy names are ignored without rewriting data', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'xiaoai-wake-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
