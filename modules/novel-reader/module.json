@@ -1,0 +1,14 @@
+{
+  "id": "novel-reader",
+  "name": "长篇小说阅读",
+  "version": "1.0.0",
+  "description": "把 TXT 长篇小说按章切好，记阅读进度、读下一章、写摘要、搜角色和剧情",
+  "category": "tool",
+  "tags": ["小说", "阅读", "摘要", "TXT"],
+  "author": "dafeiyu",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["filesystem"]
+}
