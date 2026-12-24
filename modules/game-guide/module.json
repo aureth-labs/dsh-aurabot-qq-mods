@@ -1,0 +1,14 @@
+{
+  "id": "game-guide",
+  "name": "游戏攻略",
+  "version": "1.0.0",
+  "description": "查游戏任务、送货、菜谱和等级：主人导入攻略文档或数据文件（或配置远程 JSON 地址），她用工具按原文回答，不瞎猜。",
+  "category": "tool",
+  "tags": ["游戏", "攻略", "任务", "菜谱", "查询"],
+  "author": "老大",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": ["filesystem", "network"]
+}
