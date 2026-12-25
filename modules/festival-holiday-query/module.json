@@ -1,0 +1,17 @@
+{
+  "id": "festival-holiday-query",
+  "name": "节日与纪念日查询",
+  "version": "1.0.0",
+  "description": "农历节日与公历纪念日分开维护、分开展示；支持按日期查、按名称查与倒计时。",
+  "category": "tool",
+  "tags": ["节日", "纪念日", "农历", "公历", "倒计时"],
+  "author": "Aurora (wansanmu)",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.0.0",
+  "requires": [],
+  "capabilities": ["filesystem"],
+  "build": {
+    "out": ".build"
+  }
+}
