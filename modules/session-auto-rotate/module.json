@@ -1,0 +1,29 @@
+{
+  "id": "session-auto-rotate",
+  "name": "会话自动轮换",
+  "version": "1.0.0",
+  "description": "监控全部活跃会话（QQ 私聊/群聊、后台系统会话与自主小房间）的上下文水位，超阈值且空闲后自动归档并换绑新会话；小房间换绑时直接衔接上一会话收尾原文（零模型调用）。",
+  "category": "tool",
+  "tags": [
+    "会话",
+    "轮换",
+    "上下文",
+    "缓存",
+    "小房间"
+  ],
+  "platforms": [
+    "qq"
+  ],
+  "author": "devil233-ui",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": [
+    "network",
+    "filesystem",
+    "plugin-config",
+    "plugin-internals"
+  ],
+  "homepage": "https://github.com/devil233-ui/aurabot-mod-session-auto-rotate"
+}
