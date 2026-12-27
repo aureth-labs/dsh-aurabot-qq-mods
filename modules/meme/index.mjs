@@ -13,24 +13,24 @@ import { rawText, collectImages } from './lib/media.mjs';
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { downloadEnv } from './scripts/download-options.mjs';
 
-const HELP = `表情制作
-#表情列表 [页码] · #表情搜索 关键词 [页码]
-#表情列表图片（完整目录图）
-#表情详情 摸摸 · #表情预览 摸摸（3 秒后撤回预览图）
-#摸摸 @某人（也可附图或引用图片）
-#鲁迅说 今天也要开心
-#表情 随机 · #表情排行 · #表情状态
+const HELP = `表情制作（发「表情包制作」看这份清单，直接打字就能触发，不用加 #）
+表情列表 [页码] · 表情搜索 关键词 [页码]
+表情列表图片（完整目录图）
+表情详情 摸摸 · 表情预览 摸摸（3 秒后撤回预览图）
+摸摸 @某人（也可附图或引用图片）
+鲁迅说 今天也要开心
+表情 随机 · 表情排行 · 表情状态
 多段文字用 / 分隔；参数用 --参数 值
-主人：#表情禁用 模板 / #表情启用 模板
-#表情别名 新词=模板 · #表情开 / #表情关`;
+主人：表情禁用 模板 / 表情启用 模板
+表情别名 新词=模板 · 表情开 / 表情关`;
 export default {
-  id: 'meme', name: '表情制作', version: '1.3.11', api: 1,
+  id: 'meme', name: '表情制作', version: '1.3.12', api: 1,
   description: '用头像、图片或文字制作表情，支持预览和自定义触发词',
   panel: 'panel.js',
-  defaults: { rest: DEFAULT_REST, enabled: true, direct: false, groups: '', private: true, cooldown: 3, indexColumns: 5, avatar: true, disabled: [], favorites: [], aliases: {}, downloadTimeoutMinutes: 60, downloadProxyEnabled: false, downloadProxy: '' },
+  defaults: { rest: DEFAULT_REST, enabled: true, direct: true, groups: '', private: true, cooldown: 3, indexColumns: 5, avatar: true, disabled: [], favorites: [], aliases: {}, downloadTimeoutMinutes: 60, downloadProxyEnabled: false, downloadProxy: '' },
   settings: [
     { key: 'enabled', label: '启用表情制作', type: 'switch' },
-    { key: 'direct', label: '允许省略 #', type: 'switch', hint: '关闭时，制作和查询都要以 # 开头，例如“#摸摸”“#表情列表”' },
+    { key: 'direct', label: '允许省略 #', type: 'switch', hint: '现在发模板名/指令都不用加 #，直接打字就行（加了 # 也能用）' },
     { key: 'avatar', label: '自动补齐头像', type: 'switch', hint: '图片不足时，使用发送者和机器人的头像' },
     { key: 'private', label: '允许私聊使用', type: 'switch' },
     { key: 'groups', label: '允许的群号', type: 'textarea', hint: '留空表示机器人已允许使用的所有群；指定群时，一行一个群号' },
@@ -99,8 +99,14 @@ export default {
       if (inFlight >= 6) throw new UserError('表情制作排队已满，请稍后再试');
       inFlight++;
       try {
-      const input = preview ? {options:matched.shortcut?.options || {}} : parseInput(matched.rest || '', matched.item, matched.shortcut, msg.nickname || '你好');
-      const images = preview ? [] : await collectImages(api, msg, matched.item.params, avatarCache, settings().avatar !== false);
+      // 文字里写的 QQ 号（@12345678 或单独一串数字）也当作头像目标；只对需要图片的模板生效
+      let rest = matched.rest || '';
+      const qqTargets = [];
+      if (!preview && matched.item.params.maxImages) {
+        rest = rest.replace(/(^|\s)@?(\d{5,12})(?=\s|$)/gu, (m, sp, id) => { qqTargets.push(id); return sp; }).replace(/\s+/g, ' ').trim();
+      }
+      const input = preview ? {options:matched.shortcut?.options || {}} : parseInput(rest, matched.item, matched.shortcut, msg.nickname || '你好');
+      const images = preview ? [] : await collectImages(api, msg, matched.item.params, avatarCache, settings().avatar !== false, qqTargets);
       for (const [i, name] of (matched.shortcut?.names || []).entries()) if (images[i] && name) images[i] = {...images[i], name};
       if (disposed || isResting(settings(), msg)) return;
       const result = await engine.call(preview ? 'preview' : 'generate', { key: matched.item.key, images, ...input });
@@ -112,18 +118,36 @@ export default {
       ensureReady();
       return formatTemplateList(available(), query);
     }
+    // 表情包开关：只有主人和主人加进私聊白名单（allow.private）的人能触发，其他人发了也不理
+    function canTrigger(msg) {
+      if (api.isOwner(msg.userId)) return true;
+      try {
+        const allow = api.config()?.allow;
+        if (allow?.privateOpen === true) return true;
+        const list = Array.isArray(allow?.private) ? allow.private : [];
+        return list.map(String).includes(String(msg.userId));
+      } catch { return false; }
+    }
     async function handle(msg, explicit) {
       if (disposed || !allowed(msg)) return false;
       refreshIndex();
-      const request = readRequest(explicit ?? rawText(msg), settings().direct, explicit !== undefined);
+      // 不用加 #：直接发「表情包制作」就列出所有指令
+      const plain = String(explicit ?? rawText(msg) ?? '').trim().replace(/^[#＃]/, '').trim();
+      if (plain === '表情包制作' || plain === '表情包制作帮助') {
+        if (isResting(settings(), msg)) return true;
+        await reply(msg, HELP);
+        return true;
+      }
+      const request = readRequest(explicit ?? rawText(msg), true, explicit !== undefined);
       if (!request) return false;
       const { sharp } = request;
       let { text } = request;
       const management = text.match(/^表情(禁用|启用|别名|开|关)(?:\s+(.*))?$/su);
       if (management) {
         if (isResting(settings(), msg)) return true;
-        if (!api.isOwner(msg.userId)) { await reply(msg, '只有主人可以管理模板和开关'); return true; }
         const [, action, arg = ''] = management;
+        if (!canTrigger(msg)) { await reply(msg, '只有主人和白名单里的人可以管理模板和开关'); return true; }
+        if ((action === '开' || action === '关') && !api.isOwner(msg.userId)) { await reply(msg, '模块开关只有主人能动'); return true; }
         try {
           if (action === '开' || action === '关') api.saveSettings({ enabled: action === '开' });
           else if (action === '别名') {
@@ -144,7 +168,7 @@ export default {
         if (isResting(settings(), msg)) return true;
         try {
           const action = command?.[1] || '帮助', arg = command?.[2]?.trim() || '';
-          if (action === '预览' && !arg) await reply(msg, '用法：#表情预览 摸摸（预览图发送后 3 秒自动撤回）');
+          if (action === '预览' && !arg) await reply(msg, '用法：表情预览 摸摸（预览图发送后 3 秒自动撤回）');
           else if (action === '帮助') await reply(msg, HELP);
           else if (action === '列表图片' || (action === '列表' && arg === '图片')) {
             ensureReady();
@@ -153,13 +177,12 @@ export default {
           else if (action === '列表' || action === '搜索') await reply(msg, list(arg));
           else if (action === '状态') { const s = status(); await reply(msg, `表情制作${settings().enabled ? "已开启" : "已关闭"} · ${s.total} 个模板（启用 ${s.enabled}）\n${bootstrap.status().busy ? '表情库正在准备，请稍后再试' : s.error ? "暂时不可用，请联系主人检查模块日志" : `排队 ${s.queued}，${s.active ? '制作中' : '空闲'}`}`); }
           else if (action === '排行') await reply(msg, Object.entries(stats).filter(([key]) => items.some(m => m.key === key)).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([key, n]) => `${items.find(m => m.key === key)?.keywords[0] || key}：${n}`).join('\n') || '还没有制作记录');
-          else { const found = find(arg); if (!found) throw new UserError('未找到模板，请使用“#表情搜索 关键词”'); if (action === '详情') await reply(msg, describe(found.item, Object.keys(settings().aliases || {}).filter(a => settings().aliases[a] === found.item.key))); else { if (!settings().enabled) throw new UserError('表情制作已关闭'); await generate(msg, found, true); } }
+          else { const found = find(arg); if (!found) throw new UserError('未找到模板，请使用“表情搜索 关键词”'); if (action === '详情') await reply(msg, describe(found.item, Object.keys(settings().aliases || {}).filter(a => settings().aliases[a] === found.item.key))); else { if (!settings().enabled) throw new UserError('表情制作已关闭'); await generate(msg, found, true); } }
         } catch (e) { await reply(msg, reportFailure(e)); }
         return true;
       }
       if (settings().enabled === false) return false;
       const prefix = /^表情\s+/u.test(text);
-      if (!prefix && !sharp && !settings().direct) return false;
       if (prefix && isResting(settings(), msg)) return true;
       if (prefix) text = text.replace(/^表情\s+/u, '');
       let matched;
@@ -167,15 +190,21 @@ export default {
         const choices = available();
         if (choices.length) matched = { item: choices[Math.floor(Math.random() * choices.length)], rest: '' };
       } else matched = matchTemplate(text, index);
+      // 纯文字模板放不了头像：只写了 QQ 号时换成同后缀能收图的模板（如 流萤举牌 -> 唐可可举牌）
+      if (matched && !matched.item.params.maxImages && /^\s*@?\d{5,12}(?:\s+@?\d{5,12})*\s*$/.test(matched.rest || '')) {
+        const suffix = String(matched.item.keywords?.[0] || '').slice(-2);
+        const alt = suffix.length === 2 ? available().find(x => x.params.maxImages > 0 && (x.keywords || []).some(k => k.endsWith(suffix))) : null;
+        if (alt) matched = { item: alt, rest: matched.rest, keyword: alt.keywords[0] };
+      }
       if (!matched) { if (prefix && !items.length) { await reply(msg, bootstrap.status().busy ? '表情库正在准备，请稍后再试' : '模板库暂时不可用，请联系主人'); return true; } if (prefix) { await reply(msg, '未找到模板，发送“#表情列表”或“#表情搜索 关键词”'); return true; } return false; }
       // Zero-text raw triggers with unrelated trailing prose are ordinary conversation.
-      if (!prefix && !sharp && matched.item.params.maxTexts === 0 && matched.rest && !/^(--|#)/.test(matched.rest)) return false;
+      if (!prefix && !sharp && matched.item.params.maxTexts === 0 && matched.rest && !/^(--|#|@?\d{5,12}(\s|$))/.test(matched.rest)) return false;
       if (isResting(settings(), msg)) return true;
       try { await generate(msg, matched); } catch (e) { await reply(msg, `表情制作失败：${reportFailure(e)}`); }
       return true;
     }
     api.on('message', msg => handle(msg));
-    api.command({ name: '表情', aliases: ['meme'], desc: '表情制作：帮助、列表、模板名', run: async (arg, msg) => {
+    api.command({ name: '表情', aliases: ['meme'], desc: '表情制作：帮助、列表、模板名', public: true, run: async (arg, msg) => {
       arg = (rawText(msg).match(/^[\/／](?:表情|meme)(?:\s+|$)([\s\S]*)$/iu)?.[1] ?? arg).trim();
       await handle(msg, /^(帮助|列表图片|列表|搜索|详情|预览|排行|状态|开|关|禁用|启用|别名)(?:\s|$)/.test(arg) ? '表情' + arg : '表情 ' + arg); return '';
     } });

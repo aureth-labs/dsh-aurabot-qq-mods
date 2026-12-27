@@ -18,7 +18,7 @@ export function rawText(msg) {
   if (Array.isArray(segments)) return segments.filter(s => s.type === 'text').map(s => s.data?.text || '').join('').trim();
   return String(msg.text || '').replace(/\[(?:图片|表情包)\]/g, '').replace(/@\s*\d+/g, '').trim();
 }
-export async function collectImages(api, msg, params, cache, allowAvatar = true) {
+export async function collectImages(api, msg, params, cache, allowAvatar = true, extraIds = []) {
   if (!params.maxImages) return [];
   const { fetchImage } = api.lib('core/net.js');
   async function download(url, name) {
@@ -63,6 +63,12 @@ export async function collectImages(api, msg, params, cache, allowAvatar = true)
   for (const target of targets) {
     if (images.length >= params.maxImages) break;
     images.push(await avatar(target.id, target.name));
+  }
+  // 文字里写的 QQ 号（没真 @ 出来）同样当作头像目标
+  for (const id of extraIds || []) {
+    if (images.length >= params.maxImages) break;
+    if (!/^\d{5,12}$/.test(String(id))) continue;
+    images.push(await avatar(String(id), String(id)));
   }
   if (!images.length && quoted?.sender?.user_id && allowAvatar) images.push(await avatar(String(quoted.sender.user_id), quoted.sender.nickname || '引用者'));
   if (images.length < params.minImages && allowAvatar) images.unshift(await avatar(String(msg.userId), msg.nickname || '我'));

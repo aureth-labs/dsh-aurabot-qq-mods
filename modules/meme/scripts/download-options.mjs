@@ -40,6 +40,8 @@ export function downloadEnv(settings = {}) {
 }
 export function curlDownloadArgs({ url, output, timeoutSec = 3600, proxy = '', connectTimeout = 20, retry = 0, retryDelay = 0, headers = [], resume = false, speedTime = 0, speedLimit = 0 }) {
   const args = ['-fLsS', '--connect-timeout', String(connectTimeout), '--max-time', String(timeoutSec)];
+  // Windows 的 curl 走 schannel，有些机器检查证书吊销列表失败（CRYPT_E_NO_REVOCATION_CHECK），下载会整包失败
+  if (process.platform === 'win32' && !args.includes('--ssl-no-revoke')) args.push('--ssl-no-revoke');
   if (retry > 0) args.push('--retry', String(retry));
   if (retryDelay > 0) args.push('--retry-delay', String(retryDelay));
   if (speedTime > 0) args.push('--speed-time', String(speedTime));

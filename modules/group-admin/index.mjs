@@ -49,17 +49,18 @@ export default {
   description: '主人开口时帮忙管群：禁言、解禁、踢人、改头衔、发公告、全体禁言；自带群管白名单，白名单里的人可以直接发指令触发。',
   defaults: { extraWhitelist: '' },
   settings: [
-    { key: 'extraWhitelist', label: '群管白名单（额外）', type: 'textarea', hint: '能直接发群管指令的 QQ 号，一行一个或用逗号隔开；主人始终有效，不用写在这儿' },
+    { key: 'extraWhitelist', label: '群管白名单（额外）', type: 'textarea', hint: '直接跟私聊白名单走（私聊白名单里的人都能发群管指令）；这里可以再额外加 QQ 号，一行一个或逗号隔开；主人始终有效' },
   ],
   setup(api) {
     const { hub, onebot, groupRoles } = api.core
 
-    // 群管白名单：主人 + 面板里填的人
+    // 群管白名单：直接跟私聊白名单（allow.private）走，面板里另填的作为额外补充
     const adminSet = () => {
       const cfg = api.config()
       const raw = String((api.settings() || {}).extraWhitelist || '')
       const extra = raw.split(/[\s,，;；]+/).map((s) => s.trim()).filter(Boolean)
-      return new Set([String(cfg.ownerQQ), ...extra])
+      const priv = (cfg.allow?.private || []).map(String)
+      return new Set([String(cfg.ownerQQ), ...priv, ...extra])
     }
     const isAdmin = (qq) => adminSet().has(String(qq || ''))
 
@@ -135,6 +136,10 @@ export default {
       const gid = Number(gid0)
       // 白名单维护：主人（或已有白名单）可以加人 / 移人 / 看名单
       if (hit.action === 'wladd' || hit.action === 'wldel') {
+        if (String(msg.userId) !== String(api.config().ownerQQ || '')) {
+          await onebot.call('send_group_msg', { group_id: gid, message: '白名单只有主人能改' })
+          return false
+        }
         const who = String(hit.m[hit.action === 'wladd' ? 1 : 2] || '').trim()
         const r = await resolveUid(gid, who)
         if (!r.uid) {
