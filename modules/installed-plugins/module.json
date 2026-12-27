@@ -1,0 +1,14 @@
+{
+  "id": "installed-plugins",
+  "name": "已装插件清单",
+  "version": "1.0.0",
+  "description": "让大肥鱼自己查本机装了哪些插件（Aurabot 模块），以及它们有没有启用、在不在运行。",
+  "category": "tool",
+  "tags": ["插件", "模块", "清单"],
+  "author": "liric0913",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["plugin-internals"]
+}
