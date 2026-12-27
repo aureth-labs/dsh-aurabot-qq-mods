@@ -4,15 +4,50 @@ dist/
 .registry/
 .aurabot-cache/
 .runtime/
-<<<<<<< HEAD
 
 # 测试临时目录（%TEMP% 不可写时的回退位置）
-modules/*/.test-tmp/
-=======
+.test-tmp/
+
 # 编辑器本地设置：各人路径不同（typescript.tsdk 等），不入库
 .vscode/settings.json
 
 # 测试临时数据（测试往这里写，不提交）
 .tmp-data/
 
->>>>>>> origin/main
+# 本地临时文件与测试输出
+*.log
+*.tmp
+*.tmp-*
+*.bak
+*.orig
+*.rej
+tmp/
+temp/
+.tmp/
+.temp/
+/output/
+/test-results/
+/playwright-report/
+.DS_Store
+Thumbs.db
+*.tsbuildinfo
+
+# 本地环境配置，保留可提交的示例
+.env
+.env.local
+.env.*.local
+
+# 本地交接、规划与验收记录
+HANDOFF.md
+*-HANDOFF.md
+handoffs/
+.future/
+.futures/
+.feature/
+/design/
+/docs/design/
+TESTLOG.md
+
+# 本地评审与实测记录
+/docs/review-response-draft.md
+/docs/PLATFORM-AUDIT.md
