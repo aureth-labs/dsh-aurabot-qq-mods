@@ -1,0 +1,14 @@
+{
+  "id": "stardew-command",
+  "name": "星露谷听令",
+  "version": "1.1.0",
+  "description": "让主人在 QQ 里直接指挥她操作《星露谷物语》：经本机 BlindWhaleFarmer 模组的 MCP 接口读状态、真正执行动作并回报结果，还能启动游戏并读档。",
+  "category": "tool",
+  "tags": ["星露谷", "游戏", "语音指挥", "指令"],
+  "author": "muling74",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": ["network", "filesystem", "process"]
+}
