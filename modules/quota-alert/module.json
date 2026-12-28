@@ -1,0 +1,23 @@
+{
+  "id": "quota-alert",
+  "name": "额度提醒",
+  "version": "1.0.0",
+  "description": "定时看一眼 DeepSeek 账户余额，快见底了主动私聊提醒主人充值",
+  "category": "tool",
+  "tags": [
+    "余额",
+    "提醒",
+    "DeepSeek",
+    "额度"
+  ],
+  "author": "dafeiyu",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": [
+    "network",
+    "plugin-config",
+    "filesystem"
+  ]
+}
