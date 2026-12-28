@@ -1,0 +1,14 @@
+{
+  "id": "buzz-explain",
+  "name": "热词解释",
+  "version": "1.0.0",
+  "description": "遇到不认识的网络热词、梗、新词时，用 Bing 搜一下把几条结果摘要拿回来",
+  "category": "tool",
+  "tags": ["热词", "梗", "搜索", "网络用语"],
+  "author": "dafeiyu",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["network"]
+}
