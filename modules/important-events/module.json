@@ -1,0 +1,15 @@
+{
+  "id": "important-events",
+  "name": "重要事件",
+  "version": "1.0.0",
+  "description": "把重要的事写进永久记忆，随时能翻出来；提供工具和主人命令。",
+  "category": "tool",
+  "tags": ["重要事件", "长期记忆", "永久记忆"],
+  "platforms": ["qq"],
+  "author": "大肥鱼",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.0",
+  "requires": ["memory"],
+  "capabilities": []
+}
