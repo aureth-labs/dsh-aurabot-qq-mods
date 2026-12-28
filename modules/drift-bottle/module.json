@@ -1,0 +1,20 @@
+{
+  "id": "drift-bottle",
+  "name": "漂流瓶",
+  "version": "1.0.0",
+  "description": "扔瓶子把话装进海里，捡瓶子随机捞一个别人的瓶子；匿名投放、查看指定瓶子、我的瓶子、举报、运行信息和排行榜都支持。",
+  "category": "social",
+  "tags": [
+    "漂流瓶",
+    "娱乐",
+    "互动"
+  ],
+  "author": "花辞树",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": [
+    "filesystem"
+  ]
+}
