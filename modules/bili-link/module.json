@@ -1,0 +1,14 @@
+{
+  "id": "bili-link",
+  "name": "B站视频链接解析",
+  "version": "1.0.0",
+  "description": "解析 B站视频链接，读取标题、简介和字幕，让聊天能理解视频内容。",
+  "category": "platform",
+  "tags": ["B站", "视频", "字幕", "链接"],
+  "author": "CKduck-yuan",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["network"]
+}
