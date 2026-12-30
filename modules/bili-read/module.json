@@ -1,0 +1,14 @@
+{
+  "id": "bili-read",
+  "name": "B站视频解析",
+  "version": "1.0.0",
+  "description": "发来 BV 号或 B 站链接时，免登录读取视频的标题、简介和字幕，供她理解视频内容。",
+  "category": "platform",
+  "tags": ["B站", "bilibili", "字幕", "视频解析"],
+  "author": "鲸鱼尾巴湿了",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["network"]
+}
