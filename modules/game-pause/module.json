@@ -1,0 +1,14 @@
+{
+  "id": "game-pause",
+  "name": "游戏操控紧急暂停",
+  "version": "1.0.0",
+  "description": "主人一句话紧急暂停她对游戏角色的操控：执行主人提供的暂停/恢复命令，可接入模拟器、手柄映射或游戏 mod 接口；暂停时约束她不要继续操作。",
+  "category": "desktop",
+  "tags": ["游戏", "暂停", "紧急", "开关", "手柄"],
+  "author": "CKduck-yuan",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["plugin-config", "process"]
+}
