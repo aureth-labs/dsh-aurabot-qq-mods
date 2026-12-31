@@ -1,0 +1,28 @@
+{
+  "id": "meanwhile",
+  "name": "此间·自主生活整合包",
+  "version": "1.0.3",
+  "description": "当你不在的时候，你的大肥鱼在做什么？她会赖床、读小说、画画、写日记，也会主动与你分享今天的趣事。集自主生活、拟人作息、长期记忆、情感关系与创作分享于一体，让大肥鱼在日复一日的经历中，逐渐拥有属于自己的人生。在你与我交谈的间隙，生活从未停止。",
+  "category": "social",
+  "platforms": ["qq"],
+  "tags": [
+    "自主生活",
+    "恋爱陪伴",
+    "长期记忆",
+    "人格成长",
+    "创作分享"
+  ],
+  "author": "ChenXingLing",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.3.4",
+  "requires": [],
+  "capabilities": [
+    "network",
+    "filesystem",
+    "plugin-config",
+    "plugin-internals",
+    "process",
+    "dynamic-code"
+  ]
+}
