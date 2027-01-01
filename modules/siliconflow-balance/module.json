@@ -1,0 +1,15 @@
+{
+  "id": "siliconflow-balance",
+  "name": "多平台余额助手",
+  "version": "1.3.0",
+  "description": "在 QQ 里查询硅基流动、DeepSeek、Kimi/Moonshot、OpenRouter 和自定义平台余额；任意已配置平台低于阈值时自动向指定群或人发收款码求充值；被要求充值时发收款码；到账后道谢；每个聊天每天最多主动触发 3 次。",
+  "category": "tool",
+  "tags": ["多平台", "余额查询", "DeepSeek", "Kimi", "充值提醒"],
+  "platforms": ["qq"],
+  "author": "ALLnight",
+  "license": "MIT",
+  "api": 1,
+  "minPluginVersion": "1.2.0",
+  "requires": [],
+  "capabilities": ["network", "filesystem", "plugin-config"]
+}
