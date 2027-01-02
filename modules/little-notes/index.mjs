@@ -102,7 +102,7 @@ function match(e, q) {
 export default {
   id: 'little-notes',
   name: '小本本',
-  version: '1.2.2',
+  version: '1.2.3',
   api: 1,
   description: '她想到就记一笔的小本本：他说过的话、她答应的事、关于他的事，按人按事翻得出来。不是每天一篇的日记。',
   category: 'manage',

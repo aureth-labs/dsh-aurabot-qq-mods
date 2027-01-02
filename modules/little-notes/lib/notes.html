@@ -28,7 +28,7 @@
   #search::placeholder { color: rgba(232,221,200,.5); }
 
   #book {
-    position: relative; width: min(94vw, 880px); height: min(64vh, 560px); min-height: 400px;
+    position: relative; width: min(94vw, 880px); height: calc(100vh - 166px); min-height: 360px;
     perspective: 1400px;
   }
   #spread {
@@ -46,11 +46,11 @@
 
   .page {
     flex: 1; position: relative; overflow: hidden;
+    display: flex; flex-direction: column; padding: 0;
     background:
       repeating-linear-gradient(transparent 0 27px, rgba(70,110,160,.16) 27px 28px),
       linear-gradient(#fdf8ee, #f7efdd);
     box-shadow: inset 0 0 42px rgba(120,90,50,.14);
-    padding: 30px 18px 34px 56px;
   }
   .page.left {
     border-radius: 10px 2px 2px 10px;
@@ -61,8 +61,20 @@
   }
   .page.right {
     border-radius: 2px 10px 10px 2px;
-    padding-left: 30px;
   }
+  .page-content {
+    flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+    padding: 26px 18px 48px 56px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(120, 90, 50, .35) transparent;
+  }
+  .page.right .page-content { padding-left: 30px; padding-right: 22px; }
+  .page-content::-webkit-scrollbar { width: 6px; }
+  .page-content::-webkit-scrollbar-track { background: transparent; }
+  .page-content::-webkit-scrollbar-thumb {
+    background: rgba(120, 90, 50, .32); border-radius: 3px;
+  }
+  .page-content::-webkit-scrollbar-thumb:hover { background: rgba(120, 90, 50, .55); }
   /* 红色边线 */
   .page::before {
     content: ''; position: absolute; top: 0; bottom: 0; left: 44px; width: 1.5px;
@@ -79,6 +91,7 @@
     position: absolute; left: 14px; width: 13px; height: 13px; border-radius: 50%;
     background: radial-gradient(circle at 35% 35%, #5c5147, #2e2822 70%);
     box-shadow: inset 0 1px 2px rgba(0,0,0,.6), 1px 1px 0 rgba(255,255,255,.35);
+    pointer-events: none; z-index: 2;
   }
   .page.right .hole { left: auto; right: 14px; }
 
@@ -134,7 +147,7 @@
 
   .pagenum {
     position: absolute; bottom: 8px; font-size: 13px; color: rgba(43,58,103,.45);
-    letter-spacing: 2px;
+    letter-spacing: 2px; pointer-events: none; z-index: 3;
   }
   .page.left .pagenum { left: 40%; }
   .page.right .pagenum { right: 12%; }
@@ -272,9 +285,9 @@
       <div>${kw ? '没翻到对得上的' : '这本还空白的'}</div>
       <div style="font-size:13px; opacity:.7">${kw ? '换个词试试' : '她想到值得记的，就会写在这里'}</div></div>`
     spread.innerHTML = `
-      <div class="page left">${holes}${left.length ? left.map(entryHtml).join('') : (shown.length ? '<div class="empty" style="width:100%">这一面空的</div>' : emptyHtml)}
+      <div class="page left">${holes}<div class="page-content">${left.length ? left.map(entryHtml).join('') : (shown.length ? '<div class="empty" style="width:100%">这一面空的</div>' : emptyHtml)}</div>
         <div class="pagenum">${page * 2 + 1}</div></div>
-      <div class="page right">${right.length ? right.map(entryHtml).join('') : (page === total - 1 && !shown.length ? '' : '<div class="empty" style="width:100%">这一面空的</div>')}
+      <div class="page right"><div class="page-content">${right.length ? right.map(entryHtml).join('') : (page === total - 1 && !shown.length ? '' : '<div class="empty" style="width:100%">这一面空的</div>')}</div>
         <div class="pagenum">${page * 2 + 2}</div></div>`
     const goneCount = all.filter((e) => e.deletedAt).length
     document.getElementById('pos').textContent = shown.length
