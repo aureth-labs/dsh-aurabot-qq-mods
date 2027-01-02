@@ -1,0 +1,16 @@
+{
+  "id": "image-send-doctor",
+  "name": "生图发送医生",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "查她画的图卡在哪一步：生成失败、存盘没发、发送报错、被拦下还是 QQ 网关断开；读生图/发送日志并给出下一步。带命令、工具和面板。",
+  "category": "manage",
+  "platforms": ["qq"],
+  "tags": ["生图", "排障", "日志"],
+  "author": "jingxi",
+  "license": "MIT",
+  "minPluginVersion": "1.3.0",
+  "requires": [],
+  "capabilities": ["filesystem", "plugin-internals"],
+  "homepage": "https://github.com/aureth-labs/dsh-aurabot-qq-mods/tree/main/modules/image-send-doctor"
+}
