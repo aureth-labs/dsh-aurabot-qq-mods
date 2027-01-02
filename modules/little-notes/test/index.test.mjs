@@ -281,3 +281,11 @@ test('收尾清理临时目录', () => {
   rmSync(dir, { recursive: true, force: true })
   assert.ok(true)
 })
+
+test('手账页单页内容使用独立纵向滚动容器，避免长条目被裁切', () => {
+  const html = readFileSync(new URL('../lib/notes.html', import.meta.url), 'utf8')
+  assert.match(html, /calc\(100vh - 166px\)/)
+  assert.match(html, /\.page-content\s*\{[\s\S]*?overflow-y:\s*auto/)
+  assert.match(html, /<div class="page left">\$\{holes\}<div class="page-content">/)
+  assert.match(html, /<div class="page right"><div class="page-content">/)
+})
